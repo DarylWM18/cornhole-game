@@ -1,0 +1,901 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Bag It — Cornhole</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Anton&family=Inter:wght@400;600;800&display=swap');
+
+  :root{
+    --sky-top:#1f3350;
+    --sky-mid:#5b7ea3;
+    --sky-glow:#f0995a;
+    --grass-1:#356b3c;
+    --grass-2:#2c5832;
+    --wood:#d3a25f;
+    --wood-dark:#a97a3f;
+    --panel:#132132ee;
+    --panel-edge:#f2b13444;
+    --cream:#f6ecd9;
+    --gold:#f2b134;
+    --team-a:#d64541;
+    --team-b:#2f6fb0;
+    --ok:#5fbf6a;
+    --warn:#e0c341;
+  }
+  *{box-sizing:border-box; -webkit-tap-highlight-color: transparent;}
+  html,body{
+    margin:0; padding:0; width:100%; height:100%; overflow:hidden;
+    background:#0b1420; font-family:'Inter',system-ui,sans-serif; color:var(--cream);
+    touch-action:none; overscroll-behavior:none;
+  }
+  .display{font-family:'Anton',sans-serif; letter-spacing:.5px;}
+
+  #stage{position:fixed; inset:0;}
+  canvas{position:absolute; inset:0; width:100%; height:100%; display:block;}
+
+  /* ---- overlays ---- */
+  .overlay{
+    position:fixed; inset:0; display:flex; align-items:center; justify-content:center;
+    flex-direction:column; gap:18px; padding:24px; text-align:center;
+    background:radial-gradient(ellipse at 50% 20%, #2a3f5a 0%, #0c1420 75%);
+    z-index:50;
+  }
+  .hidden{display:none !important;}
+
+  .logo{
+    font-size:clamp(38px,9vw,64px); color:var(--gold); text-shadow:0 4px 0 #7a4c14, 0 8px 18px #000a;
+    line-height:.95;
+  }
+  .logo span{color:var(--cream); text-shadow:0 4px 0 #333, 0 8px 18px #000a; display:block; font-size:.4em; margin-top:4px; letter-spacing:4px;}
+
+  .card{
+    background:var(--panel); border:1px solid var(--panel-edge); border-radius:18px;
+    padding:22px 26px; width:min(92vw,420px); box-shadow:0 20px 50px #000a;
+  }
+  .card h2{margin:0 0 14px; font-size:20px; letter-spacing:1px; color:var(--gold); font-family:'Anton',sans-serif; font-weight:normal;}
+
+  .choice-row{display:flex; gap:10px; margin-bottom:14px;}
+  .choice{
+    flex:1; padding:14px 8px; border-radius:12px; border:2px solid #3a4d63; background:#1b2c40;
+    color:var(--cream); font-weight:800; cursor:pointer; font-size:14px; transition:.15s;
+  }
+  .choice.active{border-color:var(--gold); background:#2c3f2c; color:var(--gold); box-shadow:0 0 0 3px #f2b13433;}
+  .choice:active{transform:scale(.97);}
+
+  .name-grid{display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:16px;}
+  .name-field{display:flex; flex-direction:column; gap:4px;}
+  .name-field label{font-size:11px; text-transform:uppercase; letter-spacing:1px; opacity:.75;}
+  .name-field input{
+    background:#0e1a28; border:1px solid #3a4d63; border-radius:8px; color:var(--cream);
+    padding:10px; font-size:14px; font-family:inherit;
+  }
+  .name-field.team-a input{border-color:var(--team-a);}
+  .name-field.team-b input{border-color:var(--team-b);}
+
+  .btn-primary{
+    width:100%; padding:15px; border:none; border-radius:12px; cursor:pointer;
+    background:linear-gradient(180deg,#ffcf6b,var(--gold)); color:#2a1b04; font-weight:800; font-size:16px;
+    box-shadow:0 6px 0 #a4740f, 0 10px 20px #0007; letter-spacing:.5px;
+  }
+  .btn-primary:active{transform:translateY(4px); box-shadow:0 2px 0 #a4740f;}
+  .btn-secondary{
+    width:100%; padding:12px; margin-top:8px; border:1px solid #3a4d63; border-radius:12px; cursor:pointer;
+    background:transparent; color:var(--cream); font-weight:600; font-size:14px;
+  }
+
+  /* pass device overlay */
+  #passOverlay .turn-badge{
+    width:88px; height:88px; border-radius:50%; display:flex; align-items:center; justify-content:center;
+    font-family:'Anton',sans-serif; font-size:34px; margin:0 auto 6px; border:4px solid #fff5;
+  }
+  #passOverlay .turn-name{font-size:26px; font-family:'Anton',sans-serif; letter-spacing:1px;}
+  #passOverlay .turn-sub{opacity:.8; font-size:14px; margin-top:2px;}
+  #passOverlay .bag-dots{display:flex; gap:8px; justify-content:center; margin:14px 0 2px;}
+  .bag-dot{width:16px; height:16px; border-radius:4px; transform:rotate(-8deg);}
+
+  /* round summary */
+  #roundOverlay table{width:100%; border-collapse:collapse; margin:10px 0 16px; font-size:14px;}
+  #roundOverlay td{padding:6px 4px; border-bottom:1px solid #ffffff14;}
+  #roundOverlay td.num{text-align:right; font-family:'Anton',sans-serif; font-size:18px;}
+
+  /* ---- HUD ---- */
+  #hud{position:fixed; inset:0; pointer-events:none; z-index:20;}
+  .score-pill{
+    position:absolute; top:14px; padding:8px 16px; border-radius:14px; background:#0c1826cc;
+    border:1px solid #ffffff22; display:flex; align-items:center; gap:10px; backdrop-filter:blur(3px);
+  }
+  #pillA{left:14px;} #pillB{right:14px;}
+  .score-pill .dot{width:12px; height:12px; border-radius:3px; transform:rotate(-8deg);}
+  .score-pill .nm{font-size:12px; font-weight:800; text-transform:uppercase; letter-spacing:.5px; max-width:110px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+  .score-pill .sc{font-family:'Anton',sans-serif; font-size:22px;}
+
+  #turnBanner{
+    position:absolute; top:64px; left:50%; transform:translateX(-50%);
+    background:#0c1826cc; border:1px solid #ffffff22; padding:6px 16px; border-radius:20px;
+    font-size:13px; font-weight:700; letter-spacing:.5px; white-space:nowrap;
+  }
+
+  #resultToast{
+    position:absolute; top:38%; left:50%; transform:translate(-50%,-50%) scale(.8);
+    font-family:'Anton',sans-serif; font-size:15vw; opacity:0; transition:opacity .18s, transform .18s;
+    text-shadow:0 6px 0 #000a, 0 12px 30px #000a; pointer-events:none; text-align:center;
+  }
+  #resultToast.show{opacity:1; transform:translate(-50%,-50%) scale(1);}
+  #resultToast .sub{display:block; font-size:5vw; margin-top:4px;}
+
+  #powerWrap{
+    position:absolute; bottom:26px; left:50%; transform:translateX(-50%);
+    width:min(70vw,320px); text-align:center;
+  }
+  #powerLabel{font-size:12px; letter-spacing:1px; opacity:.85; margin-bottom:6px; font-weight:700;}
+  #powerBar{height:10px; border-radius:6px; background:#0c1826aa; border:1px solid #ffffff2a; overflow:hidden;}
+  #powerFill{height:100%; width:0%; background:linear-gradient(90deg,#5fbf6a,#f2b134,#d64541); transition:width .05s;}
+
+  #hint{
+    position:absolute; bottom:70px; left:50%; transform:translateX(-50%);
+    font-size:13px; opacity:.75; white-space:nowrap; text-align:center;
+  }
+
+  #menuBtn{
+    position:absolute; top:14px; left:50%; transform:translateX(-50%); pointer-events:auto;
+    background:#0c1826cc; border:1px solid #ffffff22; color:var(--cream); border-radius:10px;
+    padding:6px 10px; font-size:11px; cursor:pointer; letter-spacing:.5px;
+  }
+</style>
+</head>
+<body>
+
+<div id="stage">
+  <canvas id="c"></canvas>
+</div>
+
+<div id="hud">
+  <div class="score-pill" id="pillA">
+    <div class="dot" style="background:var(--team-a)"></div>
+    <div><div class="nm" id="nameA">TEAM RED</div><div class="sc" id="scoreA">0</div></div>
+  </div>
+  <div class="score-pill" id="pillB">
+    <div><div class="nm" id="nameB" style="text-align:right">TEAM BLUE</div><div class="sc" id="scoreB" style="text-align:right">0</div></div>
+    <div class="dot" style="background:var(--team-b)"></div>
+  </div>
+  <div id="turnBanner"></div>
+  <div id="resultToast"></div>
+  <div id="hint">Drag down &amp; to the side to aim, release to throw</div>
+  <div id="powerWrap">
+    <div id="powerLabel">POWER</div>
+    <div id="powerBar"><div id="powerFill"></div></div>
+  </div>
+  <button id="menuBtn">☰ MENU</button>
+</div>
+
+<!-- SETUP -->
+<div class="overlay" id="setupOverlay">
+  <div class="logo">BAG IT<span>a cornhole game</span></div>
+  <div class="card">
+    <h2>GAME MODE</h2>
+    <div class="choice-row">
+      <div class="choice active" data-mode="1v1">1 v 1</div>
+      <div class="choice" data-mode="2v2">2 v 2</div>
+    </div>
+
+    <h2 style="margin-top:6px;">PLAYERS</h2>
+    <div class="name-grid" id="nameGrid">
+      <div class="name-field team-a"><label>Red 1</label><input maxlength="10" id="p1" placeholder="Player 1" value="Player 1"></div>
+      <div class="name-field team-b"><label>Blue 1</label><input maxlength="10" id="p2" placeholder="Player 2" value="Player 2"></div>
+      <div class="name-field team-a hidden" id="p3wrap"><label>Red 2</label><input maxlength="10" id="p3" placeholder="Player 3" value="Player 3"></div>
+      <div class="name-field team-b hidden" id="p4wrap"><label>Blue 2</label><input maxlength="10" id="p4" placeholder="Player 4" value="Player 4"></div>
+    </div>
+
+    <button class="btn-primary" id="startBtn">TOSS FIRST BAG</button>
+  </div>
+</div>
+
+<!-- PASS DEVICE -->
+<div class="overlay hidden" id="passOverlay">
+  <div class="turn-badge" id="passBadge"></div>
+  <div class="turn-name" id="passName"></div>
+  <div class="turn-sub" id="passSub"></div>
+  <div class="bag-dots" id="passDots"></div>
+  <button class="btn-primary" id="passBtn" style="max-width:280px;">I'M READY</button>
+</div>
+
+<!-- ROUND SUMMARY -->
+<div class="overlay hidden" id="roundOverlay">
+  <div class="card">
+    <h2 id="roundTitle">ROUND 1 COMPLETE</h2>
+    <table id="roundTable"></table>
+    <button class="btn-primary" id="roundBtn">NEXT ROUND</button>
+  </div>
+</div>
+
+<!-- GAME OVER -->
+<div class="overlay hidden" id="gameOverOverlay">
+  <div class="logo" id="winnerText">TEAM RED WINS!</div>
+  <div class="card">
+    <h2>FINAL SCORE</h2>
+    <table id="finalTable"></table>
+    <button class="btn-primary" id="playAgainBtn">PLAY AGAIN</button>
+    <button class="btn-secondary" id="menuFromEndBtn">MAIN MENU</button>
+  </div>
+</div>
+
+<script>
+(function(){
+"use strict";
+
+/* ============================== CONSTANTS ============================== */
+const G = 24;              // gravity (ft/s^2) - tuned for arcade feel
+const LAUNCH_ANGLE_RATIO = 0.62; // flatter arc, less curve, easier to read and land
+const BOARD_FRONT_Z = 27, BOARD_BACK_Z = 31;
+const BOARD_HALF_W = 1.35;    // bigger board — official is 1ft, widened for easier play
+const BOARD_FRONT_Y = 0.33, BOARD_BACK_Y = 1.0;
+const HOLE_Z = 29.3, HOLE_R = 0.32;
+const THROW_Z = 0, THROW_Y0 = 3.4;
+const MAX_DRAG_X = 140, MAX_DRAG_Y = 175;
+const LATERAL_MAX = 7.5;
+const RANGE_MIN = 19, RANGE_MAX = 26; // tuned to actually reach the board consistently at mid-high power
+const BAG_RADIUS = 0.22; // real bags aren't points — a throw that visually clips the board should count
+
+const TEAM_COLOR = ['#d64541', '#2f6fb0'];
+const TEAM_COLOR_DARK = ['#8f2c29', '#1c4a78'];
+const TEAM_NAME = ['RED', 'BLUE'];
+
+/* ============================== CANVAS / CAMERA ============================== */
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+let W, H, DPR;
+function resize(){
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = W * DPR; canvas.height = H * DPR;
+  canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+}
+window.addEventListener('resize', resize);
+resize();
+
+// camera: behind & to the side of the thrower, over-the-shoulder, angled toward the board
+const CAM = { x: -2.6, y: 5.6, z: -3.6 };
+const LOOK_AT = { x: 0.15, y: 1.0, z: 29.2 };
+let FOCAL = 780;
+
+function vsub(a,b){return {x:a.x-b.x,y:a.y-b.y,z:a.z-b.z};}
+function vdot(a,b){return a.x*b.x+a.y*b.y+a.z*b.z;}
+function vcross(a,b){return {x:a.y*b.z-a.z*b.y, y:a.z*b.x-a.x*b.z, z:a.x*b.y-a.y*b.x};}
+function vnorm(a){const l=Math.hypot(a.x,a.y,a.z)||1; return {x:a.x/l,y:a.y/l,z:a.z/l};}
+
+let camBasis = null;
+function buildCamera(){
+  const forward = vnorm(vsub(LOOK_AT, CAM));
+  const worldUp = {x:0,y:1,z:0};
+  const right = vnorm(vcross(forward, worldUp));
+  const up = vcross(right, forward);
+  camBasis = {forward, right, up};
+}
+buildCamera();
+
+// project a world point -> screen {x,y,scale} or null if behind camera
+function project(p){
+  const rel = vsub(p, CAM);
+  const cz = vdot(rel, camBasis.forward);
+  if (cz < 0.15) return null;
+  const cx = vdot(rel, camBasis.right);
+  const cy = vdot(rel, camBasis.up);
+  const f = FOCAL / cz;
+  return { x: W/2 + cx*f, y: H*0.40 - cy*f, scale: f, cz };
+}
+
+function boardYAtZ(z){
+  const t = Math.max(0, Math.min(1, (z-BOARD_FRONT_Z)/(BOARD_BACK_Z-BOARD_FRONT_Z)));
+  return BOARD_FRONT_Y + (BOARD_BACK_Y-BOARD_FRONT_Y)*t;
+}
+
+/* ============================== PHYSICS / SIM ============================== */
+// returns {points:[{x,y,z,t}], result:'hole'|'board'|'miss', landing:{x,y,z}}
+// height of the relevant surface at a given z: ground before/after the board, sloped board surface within it
+function surfaceHeightAt(z){
+  if (z >= BOARD_FRONT_Z - BAG_RADIUS && z <= BOARD_BACK_Z){
+    const zc = Math.max(BOARD_FRONT_Z, Math.min(BOARD_BACK_Z, z));
+    return boardYAtZ(zc);
+  }
+  return 0; // ground level, short of the board or past its back edge
+}
+
+// returns {points:[{x,y,z,t}], result:'hole'|'board'|'miss', landing:{x,y,z}}
+// Uses crossing detection (interpolating between simulation steps) rather than sampling a thin
+// height band on each frame, so a fast throw can never "tunnel" past the board undetected.
+function simulateThrow(vx, vy, vz, x0, y0, z0){
+  const pts = [{x:x0,y:y0,z:z0,t:0}];
+  let dt = 0.008, t = 0;
+  let prev = {x:x0,y:y0,z:z0,t:0};
+  let result = 'miss', landing = {x:x0,y:y0,z:z0};
+
+  for (let i=0;i<3000;i++){
+    t += dt;
+    const x = x0 + vx*t;
+    const y = y0 + vy*t - 0.5*G*t*t;
+    const z = z0 + vz*t;
+
+    const prevDiff = prev.y - surfaceHeightAt(prev.z);
+    const curDiff = y - surfaceHeightAt(z);
+
+    if (prevDiff > 0 && curDiff <= 0){
+      // the bag crossed the surface somewhere inside this step — interpolate the exact point
+      const frac = prevDiff / (prevDiff - curDiff || 1);
+      const cx = prev.x + (x-prev.x)*frac;
+      const cz = prev.z + (z-prev.z)*frac;
+      const ct = prev.t + (t-prev.t)*frac;
+
+      if (cz >= BOARD_FRONT_Z - BAG_RADIUS && cz <= BOARD_BACK_Z + 0.03){
+        if (Math.abs(cx) <= BOARD_HALF_W + BAG_RADIUS*0.5){
+          const czc = Math.max(BOARD_FRONT_Z, Math.min(BOARD_BACK_Z, cz));
+          const surfHeight = boardYAtZ(czc);
+          const distToHole = Math.hypot(cx - 0, cz - HOLE_Z);
+          if (distToHole <= HOLE_R + BAG_RADIUS*0.4){
+            result = 'hole'; landing = {x:cx, y:surfHeight-0.05, z:cz};
+          } else {
+            result = 'board'; landing = {x:cx, y:surfHeight, z:cz};
+          }
+        } else {
+          result = 'miss'; landing = {x:cx, y:surfaceHeightAt(cz), z:cz}; // slid off the side
+        }
+      } else {
+        result = 'miss'; landing = {x:cx, y:0, z:cz};
+      }
+      pts.push({...landing, t: ct});
+      break;
+    }
+
+    const cur = {x,y,z,t};
+    pts.push(cur);
+    prev = cur;
+  }
+  return { points: pts, result, landing };
+}
+
+function throwFromDrag(dragX, dragY){
+  const power = Math.max(0, Math.min(1, dragY / MAX_DRAG_Y));
+  const range = RANGE_MIN + (RANGE_MAX-RANGE_MIN) * power;
+  // range = 2*ratio*vz^2/g  ->  solve for vz (must factor in the launch angle ratio)
+  const vz = Math.sqrt(Math.max(0.1, range * G / (2 * LAUNCH_ANGLE_RATIO)));
+  const vy = vz * LAUNCH_ANGLE_RATIO;
+  const vx = Math.max(-1,Math.min(1, dragX / MAX_DRAG_X)) * LATERAL_MAX;
+  return { vx, vy, vz, power };
+}
+
+/* ============================== GAME STATE ============================== */
+let mode = '1v1';
+let players = []; // {name, team}
+let scores = [0,0];
+let throwQueue = []; // array of player indices for current round
+let queuePos = 0;
+let round = 1;
+let firstTeamThisRound = 0;
+let roundPoints = [0,0]; // accumulated this round (raw, pre-cancellation) — actually track bag results
+let roundBagResults = []; // {playerIdx, team, result}
+let bagsLeftForPlayer = 0;
+let bagsOnBoard = []; // bags that landed on the board (not in the hole) — stay put for the rest of the round
+let state = 'setup'; // setup, passing, aiming, throwing, resulttoast, roundend, gameover
+let anim = null;
+
+const els = {
+  setup: document.getElementById('setupOverlay'),
+  pass: document.getElementById('passOverlay'),
+  roundOv: document.getElementById('roundOverlay'),
+  gameOver: document.getElementById('gameOverOverlay'),
+};
+
+/* ---- setup screen wiring ---- */
+document.querySelectorAll('.choice').forEach(el=>{
+  el.addEventListener('click', ()=>{
+    document.querySelectorAll('.choice').forEach(c=>c.classList.remove('active'));
+    el.classList.add('active');
+    mode = el.dataset.mode;
+    document.getElementById('p3wrap').classList.toggle('hidden', mode!=='2v2');
+    document.getElementById('p4wrap').classList.toggle('hidden', mode!=='2v2');
+  });
+});
+
+document.getElementById('startBtn').addEventListener('click', startGame);
+document.getElementById('passBtn').addEventListener('click', dismissPass);
+document.getElementById('roundBtn').addEventListener('click', startNextRound);
+document.getElementById('playAgainBtn').addEventListener('click', ()=>{
+  els.gameOver.classList.add('hidden');
+  startGame();
+});
+document.getElementById('menuFromEndBtn').addEventListener('click', ()=>{
+  els.gameOver.classList.add('hidden');
+  els.setup.classList.remove('hidden');
+  state='setup';
+});
+document.getElementById('menuBtn').addEventListener('click', ()=>{
+  if(confirm('Return to main menu? Current game will be lost.')){
+    els.setup.classList.remove('hidden');
+    state='setup';
+  }
+});
+
+function startGame(){
+  players = [];
+  const p1 = document.getElementById('p1').value.trim() || 'Player 1';
+  const p2 = document.getElementById('p2').value.trim() || 'Player 2';
+  players.push({name:p1, team:0});
+  players.push({name:p2, team:1});
+  if (mode==='2v2'){
+    const p3 = document.getElementById('p3').value.trim() || 'Player 3';
+    const p4 = document.getElementById('p4').value.trim() || 'Player 4';
+    players.push({name:p3, team:0});
+    players.push({name:p4, team:1});
+  }
+  document.getElementById('nameA').textContent = mode==='1v1' ? p1.toUpperCase() : (p1+' & '+(players[2]?players[2].name:'')).toUpperCase();
+  document.getElementById('nameB').textContent = mode==='1v1' ? p2.toUpperCase() : (p2+' & '+(players[3]?players[3].name:'')).toUpperCase();
+  scores = [0,0];
+  round = 1;
+  firstTeamThisRound = 0;
+  updateScoreHud();
+  els.setup.classList.add('hidden');
+  startNextRound();
+}
+
+function buildQueue(){
+  // switch thrower after every single bag (realistic pass-and-play), cycling through all players
+  const bagsEach = mode==='1v1' ? 4 : 2;
+  let playerCycle;
+  if (mode==='1v1'){
+    playerCycle = firstTeamThisRound===0 ? [0,1] : [1,0];
+  } else {
+    // players array: [team0a, team1a, team0b, team1b]
+    playerCycle = firstTeamThisRound===0 ? [0,1,2,3] : [1,0,3,2];
+  }
+  const q = [];
+  for(let i=0;i<bagsEach;i++){
+    playerCycle.forEach(pIdx=>q.push(pIdx));
+  }
+  return q;
+}
+
+function startNextRound(){
+  els.roundOv.classList.add('hidden');
+  throwQueue = buildQueue();
+  queuePos = 0;
+  roundBagResults = [];
+  bagsOnBoard = []; // bags get cleared off the board between rounds
+  advanceTurn(true);
+}
+
+function advanceTurn(isNewPlayerCheck){
+  if (queuePos >= throwQueue.length){
+    finishRound();
+    return;
+  }
+  const curPlayerIdx = throwQueue[queuePos];
+  // total bags this player still has left in the round (not just this instant)
+  let bagsLeft = 0;
+  for(let i=queuePos;i<throwQueue.length;i++) if (throwQueue[i]===curPlayerIdx) bagsLeft++;
+  bagsLeftForPlayer = bagsLeft;
+
+  // thrower switches after every bag, so always show the pass-device screen
+  showPassOverlay(curPlayerIdx, bagsLeft);
+}
+
+function showPassOverlay(playerIdx, bagsLeft){
+  state='passing';
+  const p = players[playerIdx];
+  const badge = document.getElementById('passBadge');
+  badge.style.background = TEAM_COLOR_DARK[p.team];
+  badge.textContent = p.name.trim().charAt(0).toUpperCase();
+  document.getElementById('passName').textContent = p.name;
+  document.getElementById('passName').style.color = TEAM_COLOR[p.team];
+  document.getElementById('passSub').textContent = `Team ${TEAM_NAME[p.team]} — Round ${round}`;
+  const dots = document.getElementById('passDots');
+  dots.innerHTML='';
+  for(let i=0;i<bagsLeft;i++){
+    const d = document.createElement('div');
+    d.className='bag-dot';
+    d.style.background = TEAM_COLOR[p.team];
+    dots.appendChild(d);
+  }
+  els.pass.classList.remove('hidden');
+}
+function dismissPass(){
+  els.pass.classList.add('hidden');
+  state='aiming';
+  updateTurnBanner();
+}
+
+function updateTurnBanner(){
+  const p = players[throwQueue[queuePos]];
+  const banner = document.getElementById('turnBanner');
+  banner.textContent = `${p.name}'s throw — ${bagsLeftForPlayer} bag${bagsLeftForPlayer>1?'s':''} left`;
+  banner.style.color = TEAM_COLOR[p.team];
+}
+
+function updateScoreHud(){
+  document.getElementById('scoreA').textContent = scores[0];
+  document.getElementById('scoreB').textContent = scores[1];
+}
+
+function finishRound(){
+  // cancellation scoring
+  let raw = [0,0];
+  roundBagResults.forEach(r=>{
+    if (r.result==='hole') raw[r.team]+=3;
+    else if (r.result==='board') raw[r.team]+=1;
+  });
+  const net = raw[0]-raw[1];
+  let awarded=[0,0];
+  if (net>0){ scores[0]+=net; awarded=[net,0]; }
+  else if (net<0){ scores[1]+=-net; awarded=[0,-net]; }
+  updateScoreHud();
+
+  const table = document.getElementById('roundTable');
+  table.innerHTML = `
+    <tr><td>${document.getElementById('nameA').textContent}</td><td class="num" style="color:${TEAM_COLOR[0]}">${raw[0]} pts</td></tr>
+    <tr><td>${document.getElementById('nameB').textContent}</td><td class="num" style="color:${TEAM_COLOR[1]}">${raw[1]} pts</td></tr>
+    <tr><td>Round result</td><td class="num" style="color:var(--gold)">${net===0?'Push':(net>0?'+'+net+' Red':'+'+(-net)+' Blue')}</td></tr>
+  `;
+  document.getElementById('roundTitle').textContent = `ROUND ${round} COMPLETE`;
+
+  if (scores[0]>=21 || scores[1]>=21){
+    showGameOver();
+    return;
+  }
+  round++;
+  firstTeamThisRound = 1-firstTeamThisRound;
+  state='roundend';
+  els.roundOv.classList.remove('hidden');
+}
+
+function showGameOver(){
+  state='gameover';
+  const winner = scores[0]>scores[1] ? 0 : 1;
+  document.getElementById('winnerText').textContent = `TEAM ${TEAM_NAME[winner]} WINS!`;
+  document.getElementById('winnerText').style.color = TEAM_COLOR[winner];
+  const table = document.getElementById('finalTable');
+  table.innerHTML = `
+    <tr><td>${document.getElementById('nameA').textContent}</td><td class="num" style="color:${TEAM_COLOR[0]}">${scores[0]}</td></tr>
+    <tr><td>${document.getElementById('nameB').textContent}</td><td class="num" style="color:${TEAM_COLOR[1]}">${scores[1]}</td></tr>
+  `;
+  els.gameOver.classList.remove('hidden');
+}
+
+/* ============================== INPUT (drag to aim) ============================== */
+let dragStart = null, dragCur = null, dragging=false;
+let previewSim = null;
+
+function pointerPos(e){
+  if (e.touches && e.touches[0]) return {x:e.touches[0].clientX, y:e.touches[0].clientY};
+  return {x:e.clientX, y:e.clientY};
+}
+
+canvas.addEventListener('pointerdown', (e)=>{
+  if (state!=='aiming') return;
+  dragging = true;
+  dragStart = pointerPos(e);
+  dragCur = {...dragStart};
+  updatePowerBar(0);
+});
+window.addEventListener('pointermove', (e)=>{
+  if (!dragging) return;
+  dragCur = pointerPos(e);
+  const dx = dragCur.x - dragStart.x;
+  const dy = dragCur.y - dragStart.y; // positive = dragged down
+  const t = throwFromDrag(dx, Math.max(0,dy));
+  previewSim = simulateThrow(t.vx, t.vy, t.vz, 0, THROW_Y0, THROW_Z);
+  updatePowerBar(t.power);
+});
+window.addEventListener('pointerup', (e)=>{
+  if (!dragging) return;
+  dragging = false;
+  const dx = dragCur.x - dragStart.x;
+  const dy = dragCur.y - dragStart.y;
+  const dragMag = Math.hypot(dx, Math.max(0,dy));
+  if (state==='aiming' && dragMag > 18 && dy > 8){
+    doThrow(dx, dy);
+  } else {
+    previewSim = null;
+    updatePowerBar(0);
+  }
+});
+
+function updatePowerBar(p){
+  document.getElementById('powerFill').style.width = (p*100).toFixed(0)+'%';
+}
+
+function doThrow(dx,dy){
+  state='throwing';
+  document.getElementById('hint').style.opacity = 0;
+  const t = throwFromDrag(dx, Math.max(0,dy));
+  const sim = simulateThrow(t.vx, t.vy, t.vz, 0, THROW_Y0, THROW_Z);
+  previewSim = null;
+  updatePowerBar(0);
+  anim = {
+    sim, startTime: performance.now(), duration: Math.min(1400, Math.max(650, sim.points[sim.points.length-1].t*550)),
+  };
+  anim.onDone = ()=>{
+    const p = players[throwQueue[queuePos]];
+    roundBagResults.push({playerIdx: throwQueue[queuePos], team: p.team, result: sim.result});
+    if (sim.result==='board'){
+      // bag stays put on the board for the rest of the round — a real obstacle for later throws
+      bagsOnBoard.push({x: sim.landing.x, y: sim.landing.y, z: sim.landing.z, team: p.team});
+    }
+    showResultToast(sim.result, p.team);
+  };
+}
+
+function showResultToast(result, team){
+  const toast = document.getElementById('resultToast');
+  let text, sub, color;
+  if (result==='hole'){ text='SWISH!'; sub='+3'; color=TEAM_COLOR[team]; }
+  else if (result==='board'){ text='ON THE BOARD'; sub='+1'; color='var(--warn)'; }
+  else { text='MISS'; sub='+0'; color='#c86a63'; }
+  toast.innerHTML = `${text}<span class="sub">${sub}</span>`;
+  toast.style.color = color;
+  toast.classList.add('show');
+  setTimeout(()=>{
+    toast.classList.remove('show');
+    queuePos++;
+    document.getElementById('hint').style.opacity = 1;
+    setTimeout(()=>advanceTurn(false), 120);
+  }, 850);
+}
+
+/* ============================== RENDER ============================== */
+function skyGradient(){
+  const g = ctx.createLinearGradient(0,0,0,H*0.62);
+  g.addColorStop(0, '#1f3350');
+  g.addColorStop(0.55, '#5b7ea3');
+  g.addColorStop(1, '#f0995a');
+  ctx.fillStyle = g;
+  ctx.fillRect(0,0,W,H*0.62);
+  // sun glow
+  const gx = W*0.72, gy = H*0.40;
+  const gg = ctx.createRadialGradient(gx,gy,4,gx,gy,H*0.28);
+  gg.addColorStop(0,'#ffe6ad99'); gg.addColorStop(1,'#ffe6ad00');
+  ctx.fillStyle = gg;
+  ctx.beginPath(); ctx.arc(gx,gy,H*0.28,0,Math.PI*2); ctx.fill();
+}
+
+function groundPoly(){
+  // large ground quad
+  const corners = [
+    {x:-20,y:0,z:-6}, {x:20,y:0,z:-6}, {x:20,y:0,z:60}, {x:-20,y:0,z:60}
+  ].map(project);
+  if (corners.some(c=>!c)) { // fallback: flat fill
+    ctx.fillStyle = '#2c5832'; ctx.fillRect(0,H*0.30,W,H*0.70); return;
+  }
+  ctx.fillStyle = '#2c5832';
+  ctx.beginPath();
+  ctx.moveTo(corners[0].x, corners[0].y);
+  for(let i=1;i<4;i++) ctx.lineTo(corners[i].x, corners[i].y);
+  ctx.closePath(); ctx.fill();
+
+  // lane path (worn sand strip down the middle)
+  const lane = [
+    {x:-1.6,y:0.01,z:0}, {x:1.6,y:0.01,z:0}, {x:1.3,y:0.01,z:BOARD_FRONT_Z+1}, {x:-1.3,y:0.01,z:BOARD_FRONT_Z+1}
+  ].map(project);
+  if (!lane.some(c=>!c)){
+    ctx.fillStyle = '#c9a86a99';
+    ctx.beginPath();
+    ctx.moveTo(lane[0].x,lane[0].y);
+    for(let i=1;i<4;i++) ctx.lineTo(lane[i].x, lane[i].y);
+    ctx.closePath(); ctx.fill();
+  }
+
+  // subtle mow stripes across the grass for depth cues
+  ctx.save();
+  ctx.globalAlpha = 0.06;
+  for(let z=-4; z<58; z+=4){
+    const a = project({x:-20,y:0.005,z});
+    const b = project({x:20,y:0.005,z});
+    if(!a||!b) continue;
+    ctx.fillStyle = (Math.round(z/4)%2===0) ? '#ffffff' : '#000000';
+    ctx.beginPath();
+    ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y);
+    const a2 = project({x:-20,y:0.005,z:z+4});
+    const b2 = project({x:20,y:0.005,z:z+4});
+    if(a2&&b2){ ctx.lineTo(b2.x,b2.y); ctx.lineTo(a2.x,a2.y); }
+    ctx.closePath(); ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawBoard(){
+  const topCorners = [
+    {x:-BOARD_HALF_W,y:BOARD_FRONT_Y,z:BOARD_FRONT_Z},
+    {x: BOARD_HALF_W,y:BOARD_FRONT_Y,z:BOARD_FRONT_Z},
+    {x: BOARD_HALF_W,y:BOARD_BACK_Y, z:BOARD_BACK_Z},
+    {x:-BOARD_HALF_W,y:BOARD_BACK_Y, z:BOARD_BACK_Z},
+  ];
+  const proj = topCorners.map(project);
+  if (proj.some(p=>!p)) return;
+
+  // front riser (the leg/skirt below the front edge)
+  const frontBottom = [
+    {x:-BOARD_HALF_W,y:0,z:BOARD_FRONT_Z}, {x:BOARD_HALF_W,y:0,z:BOARD_FRONT_Z}
+  ].map(project);
+  if (!frontBottom.some(p=>!p)){
+    ctx.fillStyle = '#7a5427';
+    ctx.beginPath();
+    ctx.moveTo(proj[0].x, proj[0].y);
+    ctx.lineTo(proj[1].x, proj[1].y);
+    ctx.lineTo(frontBottom[1].x, frontBottom[1].y);
+    ctx.lineTo(frontBottom[0].x, frontBottom[0].y);
+    ctx.closePath(); ctx.fill();
+  }
+  // side skirt (subtle, right side only for depth)
+  const sideBottom = project({x:BOARD_HALF_W,y:0,z:BOARD_BACK_Z});
+  if (sideBottom){
+    ctx.fillStyle = '#6b4a22';
+    ctx.beginPath();
+    ctx.moveTo(proj[1].x, proj[1].y);
+    ctx.lineTo(proj[2].x, proj[2].y);
+    ctx.lineTo(sideBottom.x, sideBottom.y);
+    ctx.lineTo(frontBottom[1].x, frontBottom[1].y);
+    ctx.closePath(); ctx.fill();
+  }
+
+  // top surface
+  const grad = ctx.createLinearGradient(proj[0].x,proj[0].y,proj[3].x,proj[3].y);
+  grad.addColorStop(0,'#e2b374'); grad.addColorStop(1,'#c68f4f');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.moveTo(proj[0].x,proj[0].y);
+  for(let i=1;i<4;i++) ctx.lineTo(proj[i].x, proj[i].y);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = '#00000022'; ctx.lineWidth=1; ctx.stroke();
+
+  // faint wood grain lines
+  ctx.save();
+  ctx.clip();
+  ctx.strokeStyle = '#00000014'; ctx.lineWidth=1;
+  for(let i=1;i<6;i++){
+    const t=i/6;
+    const a = {x: topCorners[0].x + (topCorners[1].x-topCorners[0].x)*t, y: topCorners[0].y, z: topCorners[0].z};
+    const b = {x: topCorners[3].x + (topCorners[2].x-topCorners[3].x)*t, y: topCorners[3].y, z: topCorners[3].z};
+    const pa=project(a), pb=project(b);
+    if(pa&&pb){ ctx.beginPath(); ctx.moveTo(pa.x,pa.y); ctx.lineTo(pb.x,pb.y); ctx.stroke(); }
+  }
+  ctx.restore();
+
+  // hole (ellipse approximated by sampling a circle of points on the board plane)
+  const holePts = [];
+  for(let a=0;a<Math.PI*2+0.01;a+=Math.PI/12){
+    const hx = Math.cos(a)*HOLE_R;
+    const hz = HOLE_Z + Math.sin(a)*HOLE_R;
+    const hy = boardYAtZ(hz) + 0.005;
+    holePts.push(project({x:hx,y:hy,z:hz}));
+  }
+  if (!holePts.some(p=>!p)){
+    ctx.fillStyle = '#1a1208';
+    ctx.beginPath();
+    ctx.moveTo(holePts[0].x, holePts[0].y);
+    for(let i=1;i<holePts.length;i++) ctx.lineTo(holePts[i].x, holePts[i].y);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle='#00000055'; ctx.lineWidth=1.5; ctx.stroke();
+  }
+}
+
+function drawBagAt(p, color, darkColor, scaleBoost){
+  const proj = project(p);
+  if (!proj) return;
+  const s = Math.max(3, proj.scale * 0.55 * (scaleBoost||1));
+  // shadow on ground
+  const shadowProj = project({x:p.x, y:0, z:p.z});
+  if (shadowProj){
+    const heightFactor = Math.max(0.15, 1 - p.y/8);
+    ctx.fillStyle = `rgba(0,0,0,${0.35*heightFactor})`;
+    ctx.beginPath();
+    ctx.ellipse(shadowProj.x, shadowProj.y, s*0.9, s*0.32, 0, 0, Math.PI*2);
+    ctx.fill();
+  }
+  // bag body
+  ctx.save();
+  ctx.translate(proj.x, proj.y);
+  ctx.rotate(-0.12);
+  ctx.fillStyle = color;
+  const w = s*1.5, h=s*1.05;
+  roundRect(ctx, -w/2,-h/2,w,h, s*0.28);
+  ctx.fill();
+  ctx.strokeStyle = darkColor; ctx.lineWidth=Math.max(1,s*0.08); ctx.stroke();
+  // stitch line
+  ctx.strokeStyle = darkColor; ctx.lineWidth=Math.max(1,s*0.05);
+  ctx.beginPath(); ctx.moveTo(-w*0.3,0); ctx.lineTo(w*0.3,0); ctx.stroke();
+  ctx.restore();
+}
+function roundRect(ctx,x,y,w,h,r){
+  ctx.beginPath();
+  ctx.moveTo(x+r,y);
+  ctx.arcTo(x+w,y,x+w,y+h,r);
+  ctx.arcTo(x+w,y+h,x,y+h,r);
+  ctx.arcTo(x,y+h,x,y,r);
+  ctx.arcTo(x,y,x+w,y,r);
+  ctx.closePath();
+}
+
+const PREVIEW_FRACTION = 0.62; // reveal more of the arc than before, but still cut off before landing
+
+function drawTrajectoryPreview(sim){
+  if (!sim || sim.points.length<2) return;
+  const visibleCount = Math.max(2, Math.floor(sim.points.length * PREVIEW_FRACTION));
+
+  ctx.save();
+  ctx.setLineDash([6,7]);
+  ctx.lineWidth = 3;
+  // neutral grey guide — direction & power only, no hint at hole/board/miss
+  ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+  ctx.beginPath();
+  let started=false;
+  const step = Math.max(1, Math.floor(visibleCount/40));
+  for(let i=0;i<visibleCount;i+=step){
+    const pr = project(sim.points[i]);
+    if (!pr) continue;
+    if (!started){ ctx.moveTo(pr.x,pr.y); started=true; } else ctx.lineTo(pr.x,pr.y);
+  }
+  ctx.stroke();
+  ctx.restore();
+
+  // small fading dot at the end of the visible guide, no landing prediction
+  const tip = sim.points[visibleCount-1];
+  const tp = project(tip);
+  if (tp){
+    ctx.save();
+    ctx.fillStyle = 'rgba(255,255,255,0.5)';
+    ctx.beginPath(); ctx.arc(tp.x, tp.y, 3.5, 0, Math.PI*2); ctx.fill();
+    ctx.restore();
+  }
+}
+
+function drawPlayerFigure(){
+  // simple stylized shoulder/arm silhouette in foreground bottom to sell "over the shoulder"
+  ctx.save();
+  ctx.fillStyle = 'rgba(15,20,28,0.92)';
+  ctx.beginPath();
+  ctx.ellipse(W*0.14, H*1.05, W*0.32, H*0.34, 0, 0, Math.PI*2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function render(now){
+  ctx.clearRect(0,0,W,H);
+  skyGradient();
+  groundPoly();
+  drawBoard();
+  bagsOnBoard.forEach(b=> drawBagAt(b, TEAM_COLOR[b.team], TEAM_COLOR_DARK[b.team], 0.85));
+
+  // bag position: static hand pose unless throwing
+  if (state==='throwing' && anim){
+    const t = Math.min(1, (now-anim.startTime)/anim.duration);
+    const sim = anim.sim;
+    const totalT = sim.points[sim.points.length-1].t;
+    const targetT = t*totalT;
+    let pt = sim.points[sim.points.length-1];
+    for(let i=0;i<sim.points.length;i++){
+      if (sim.points[i].t>=targetT){ pt = sim.points[i]; break; }
+    }
+    const team = players[throwQueue[queuePos]].team;
+    drawBagAt(pt, TEAM_COLOR[team], TEAM_COLOR_DARK[team]);
+    if (t>=1 && !anim.done){
+      anim.done = true;
+      anim.onDone();
+    }
+  } else {
+    if (previewSim) drawTrajectoryPreview(previewSim);
+    if (state==='aiming' || state==='passing' || state==='roundend'){
+      const team = throwQueue[queuePos]!==undefined ? players[throwQueue[queuePos]].team : 0;
+      const bob = Math.sin(now/450)*0.05;
+      drawBagAt({x:0,y:THROW_Y0+bob,z:THROW_Z}, TEAM_COLOR[team], TEAM_COLOR_DARK[team], 1.15);
+    }
+  }
+
+  drawPlayerFigure();
+  requestAnimationFrame(render);
+}
+requestAnimationFrame(render);
+
+})();
+</script>
+</body>
+</html>
