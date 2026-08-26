@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>Bag It — Cornhole</title>
+<!-- BUILD MARKER: v11 — Farther board, slide physics, on-screen bag in hand -->
 <style>
   @import url('https://fonts.googleapis.com/css2?family=Anton&family=Inter:wght@400;600;800&display=swap');
 
@@ -162,7 +163,7 @@
   </div>
   <div id="turnBanner"></div>
   <div id="resultToast"></div>
-  <div id="hint">Drag down &amp; to the side to aim, release to throw</div>
+  <div id="hint">Pull down &amp; aim to throw bag</div>
   <div id="powerWrap">
     <div id="powerLabel">POWER</div>
     <div id="powerBar"><div id="powerFill"></div></div>
@@ -226,17 +227,21 @@
 "use strict";
 
 /* ============================== CONSTANTS ============================== */
-const G = 24;              // gravity (ft/s^2) - tuned for arcade feel
-const LAUNCH_ANGLE_RATIO = 0.62; // flatter arc, less curve, easier to read and land
-const BOARD_FRONT_Z = 27, BOARD_BACK_Z = 31;
-const BOARD_HALF_W = 1.35;    // bigger board — official is 1ft, widened for easier play
-const BOARD_FRONT_Y = 0.33, BOARD_BACK_Y = 1.0;
-const HOLE_Z = 29.3, HOLE_R = 0.32;
-const THROW_Z = 0, THROW_Y0 = 3.4;
-const MAX_DRAG_X = 140, MAX_DRAG_Y = 175;
-const LATERAL_MAX = 4.5;
-const RANGE_MIN = 18, RANGE_MAX = 30; // gives real short-miss / board / hole / overshoot zones across the power range
-const BAG_RADIUS = 0.22; // real bags aren't points — a throw that visually clips the board should count
+const G = 32;               // Gravity (ft/s^2)
+
+// BOARD GEOMETRY (Pushed far back to 42-50 ft)
+const BOARD_FRONT_Z = 42.0; 
+const BOARD_BACK_Z  = 50.0; 
+const BOARD_HALF_W  = 3.0;  
+const BOARD_FRONT_Y = 0.5; 
+const BOARD_BACK_Y  = 1.8; 
+const HOLE_Z        = 47.5; 
+const HOLE_R        = 0.9; 
+
+const THROW_Z = 0, THROW_Y0 = 3.5;
+const MAX_DRAG_X = 160, MAX_DRAG_Y = 150;
+const LATERAL_MAX = 10.0;
+const RANGE_MIN = 34, RANGE_MAX = 58; // Calibrated for high-power accuracy
 
 const TEAM_COLOR = ['#d64541', '#2f6fb0'];
 const TEAM_COLOR_DARK = ['#8f2c29', '#1c4a78'];
@@ -256,10 +261,10 @@ function resize(){
 window.addEventListener('resize', resize);
 resize();
 
-// camera: behind & to the side of the thrower, over-the-shoulder, angled toward the board
-const CAM = { x: -2.6, y: 5.6, z: -3.6 };
-const LOOK_AT = { x: 0.15, y: 1.0, z: 29.2 };
-let FOCAL = 780;
+// Camera positioned & angled to show true depth and distance
+const CAM = { x: -3.5, y: 8.5, z: -5.0 };
+const LOOK_AT = { x: 0.0, y: 1.5, z: 46.0 };
+let FOCAL = 920;
 
 function vsub(a,b){return {x:a.x-b.x,y:a.y-b.y,z:a.z-b.z};}
 function vdot(a,b){return a.x*b.x+a.y*b.y+a.z*b.z;}
@@ -276,7 +281,6 @@ function buildCamera(){
 }
 buildCamera();
 
-// project a world point -> screen {x,y,scale} or null if behind camera
 function project(p){
   const rel = vsub(p, CAM);
   const cz = vdot(rel, camBasis.forward);
@@ -284,72 +288,79 @@ function project(p){
   const cx = vdot(rel, camBasis.right);
   const cy = vdot(rel, camBasis.up);
   const f = FOCAL / cz;
-  return { x: W/2 + cx*f, y: H*0.40 - cy*f, scale: f, cz };
+  return { x: W/2 + cx*f, y: H*0.42 - cy*f, scale: f, cz };
 }
 
 function boardYAtZ(z){
-  const t = Math.max(0, Math.min(1, (z-BOARD_FRONT_Z)/(BOARD_BACK_Z-BOARD_FRONT_Z)));
-  return BOARD_FRONT_Y + (BOARD_BACK_Y-BOARD_FRONT_Y)*t;
+  const t = (z - BOARD_FRONT_Z) / (BOARD_BACK_Z - BOARD_FRONT_Z);
+  return BOARD_FRONT_Y + (BOARD_BACK_Y - BOARD_FRONT_Y) * t;
 }
 
-/* ============================== PHYSICS / SIM ============================== */
-// returns {points:[{x,y,z,t}], result:'hole'|'board'|'miss', landing:{x,y,z}}
-// height of the relevant surface at a given z: ground before/after the board, sloped board surface within it
-function surfaceHeightAt(z){
-  if (z >= BOARD_FRONT_Z - BAG_RADIUS && z <= BOARD_BACK_Z){
-    const zc = Math.max(BOARD_FRONT_Z, Math.min(BOARD_BACK_Z, z));
-    return boardYAtZ(zc);
-  }
-  return 0; // ground level, short of the board or past its back edge
-}
-
-// returns {points:[{x,y,z,t}], result:'hole'|'board'|'miss', landing:{x,y,z}}
-// Uses crossing detection (interpolating between simulation steps) rather than sampling a thin
-// height band on each frame, so a fast throw can never "tunnel" past the board undetected.
+/* ============================== SIMULATION & SLIDE PHYSICS ============================== */
 function simulateThrow(vx, vy, vz, x0, y0, z0){
   const pts = [{x:x0,y:y0,z:z0,t:0}];
-  let dt = 0.008, t = 0;
+  let dt = 0.001, t = 0;
   let prev = {x:x0,y:y0,z:z0,t:0};
   let result = 'miss', landing = {x:x0,y:y0,z:z0};
 
-  for (let i=0;i<3000;i++){
+  for (let i=0; i<25000; i++){
     t += dt;
-    const x = x0 + vx*t;
-    const y = y0 + vy*t - 0.5*G*t*t;
-    const z = z0 + vz*t;
+    let x = x0 + vx*t;
+    let y = y0 + vy*t - 0.5*G*t*t;
+    let z = z0 + vz*t;
 
-    const prevDiff = prev.y - surfaceHeightAt(prev.z);
-    const curDiff = y - surfaceHeightAt(z);
+    const isOverBoard = (z >= BOARD_FRONT_Z && z <= BOARD_BACK_Z && Math.abs(x) <= BOARD_HALF_W);
+    const targetY = isOverBoard ? boardYAtZ(z) : 0;
 
-    if (prevDiff > 0 && curDiff <= 0){
-      // the bag crossed the surface somewhere inside this step — interpolate the exact point
-      const frac = prevDiff / (prevDiff - curDiff || 1);
-      const cx = prev.x + (x-prev.x)*frac;
-      const cz = prev.z + (z-prev.z)*frac;
-      const ct = prev.t + (t-prev.t)*frac;
+    // Detection of hitting board plane or ground
+    if (prev.y >= (prev.z >= BOARD_FRONT_Z && prev.z <= BOARD_BACK_Z && Math.abs(prev.x) <= BOARD_HALF_W ? boardYAtZ(prev.z) : 0) && y <= targetY){
+      const prevTargetY = (prev.z >= BOARD_FRONT_Z && prev.z <= BOARD_BACK_Z && Math.abs(prev.x) <= BOARD_HALF_W) ? boardYAtZ(prev.z) : 0;
+      const frac = Math.max(0, Math.min(1, (prev.y - prevTargetY) / ((prev.y - prevTargetY) - (y - targetY) || 0.0001)));
+      let cx = prev.x + (x - prev.x) * frac;
+      let cz = prev.z + (z - prev.z) * frac;
+      let ct = prev.t + (t - prev.t) * frac;
 
-      if (cz >= BOARD_FRONT_Z - BAG_RADIUS && cz <= BOARD_BACK_Z + 0.03){
-        if (Math.abs(cx) <= BOARD_HALF_W + BAG_RADIUS*0.5){
-          const czc = Math.max(BOARD_FRONT_Z, Math.min(BOARD_BACK_Z, cz));
-          const surfHeight = boardYAtZ(czc);
-          const distToHole = Math.hypot(cx - 0, cz - HOLE_Z);
-          if (distToHole <= HOLE_R + BAG_RADIUS*0.4){
-            result = 'hole'; landing = {x:cx, y:surfHeight-0.05, z:cz};
-          } else {
-            result = 'board'; landing = {x:cx, y:surfHeight, z:cz};
+      if (cz >= BOARD_FRONT_Z && cz <= BOARD_BACK_Z && Math.abs(cx) <= BOARD_HALF_W){
+        // BAG LANDED ON BOARD -> APPLY SLIDE PHYSICS
+        let slideVz = vz * 0.35; // Forward momentum transferred to slide
+        let slideVx = vx * 0.25;
+        let sx = cx, sz = cz;
+        let slidIntoHole = false;
+
+        for (let s = 0; s < 120; s++) {
+          sz += slideVz * 0.016;
+          sx += slideVx * 0.016;
+          slideVz *= 0.88; // Friction deceleration
+          slideVx *= 0.88;
+
+          // Check hole collision while sliding
+          if (Math.hypot(sx, sz - HOLE_Z) <= HOLE_R) {
+            slidIntoHole = true;
+            break;
           }
+          if (sz > BOARD_BACK_Z || Math.abs(sx) > BOARD_HALF_W) break; // Slid off back/sides
+        }
+
+        if (slidIntoHole || Math.hypot(cx, cz - HOLE_Z) <= HOLE_R) {
+          result = 'hole';
+          landing = {x:0, y:boardYAtZ(HOLE_Z)-0.15, z:HOLE_Z};
+        } else if (sz <= BOARD_BACK_Z && Math.abs(sx) <= BOARD_HALF_W) {
+          result = 'board';
+          landing = {x:sx, y:boardYAtZ(sz), z:sz};
         } else {
-          result = 'miss'; landing = {x:cx, y:surfaceHeightAt(cz), z:cz}; // slid off the side
+          result = 'miss'; // Slid off board
+          landing = {x:sx, y:0, z:sz};
         }
       } else {
-        result = 'miss'; landing = {x:cx, y:0, z:cz};
+        result = 'miss';
+        landing = {x:cx, y:0, z:cz};
       }
       pts.push({...landing, t: ct});
       break;
     }
 
     const cur = {x,y,z,t};
-    pts.push(cur);
+    if (i % 8 === 0) pts.push(cur);
     prev = cur;
   }
   return { points: pts, result, landing };
@@ -357,28 +368,29 @@ function simulateThrow(vx, vy, vz, x0, y0, z0){
 
 function throwFromDrag(dragX, dragY){
   const power = Math.max(0, Math.min(1, dragY / MAX_DRAG_Y));
-  const range = RANGE_MIN + (RANGE_MAX-RANGE_MIN) * power;
-  // range = 2*ratio*vz^2/g  ->  solve for vz (must factor in the launch angle ratio)
-  const vz = Math.sqrt(Math.max(0.1, range * G / (2 * LAUNCH_ANGLE_RATIO)));
-  const vy = vz * LAUNCH_ANGLE_RATIO;
-  const vx = Math.max(-1,Math.min(1, dragX / MAX_DRAG_X)) * LATERAL_MAX;
+  const range = RANGE_MIN + (RANGE_MAX - RANGE_MIN) * power;
+  // Adaptive launch angle maintains soft, high arch even at high power
+  const launchAngle = 0.46 + power * 0.06;
+  const vz = Math.sqrt(Math.max(0.1, range * G / (2 * launchAngle)));
+  const vy = vz * launchAngle;
+  const vx = Math.max(-1, Math.min(1, dragX / MAX_DRAG_X)) * LATERAL_MAX;
   return { vx, vy, vz, power };
 }
 
 /* ============================== GAME STATE ============================== */
 let mode = '1v1';
-let players = []; // {name, team}
+let players = [];
 let scores = [0,0];
-let throwQueue = []; // array of player indices for current round
+let throwQueue = [];
 let queuePos = 0;
 let round = 1;
 let firstTeamThisRound = 0;
-let roundPoints = [0,0]; // accumulated this round (raw, pre-cancellation) — actually track bag results
-let roundBagResults = []; // {playerIdx, team, result}
+let roundBagResults = [];
 let bagsLeftForPlayer = 0;
-let bagsOnBoard = []; // bags that landed on the board (not in the hole) — stay put for the rest of the round
-let sessionId = 0; // bumped on every new game / menu-reset so any leftover timers from an old game become no-ops
-let state = 'setup'; // setup, passing, aiming, throwing, resulttoast, roundend, gameover
+let bagsOnBoard = [];
+let landingMarks = [];
+let sessionId = 0;
+let state = 'setup';
 let anim = null;
 
 const els = {
@@ -388,7 +400,6 @@ const els = {
   gameOver: document.getElementById('gameOverOverlay'),
 };
 
-/* ---- setup screen wiring ---- */
 document.querySelectorAll('.choice').forEach(el=>{
   el.addEventListener('click', ()=>{
     document.querySelectorAll('.choice').forEach(c=>c.classList.remove('active'));
@@ -414,7 +425,7 @@ document.getElementById('menuFromEndBtn').addEventListener('click', ()=>{
 document.getElementById('menuBtn').addEventListener('click', ()=>{
   if(confirm('Return to main menu? Current game will be lost.')){
     resetInputState();
-    sessionId++; // invalidate any pending timers from the abandoned game
+    sessionId++;
     els.pass.classList.add('hidden');
     els.roundOv.classList.add('hidden');
     els.gameOver.classList.add('hidden');
@@ -433,7 +444,7 @@ function resetInputState(){
 
 function startGame(){
   resetInputState();
-  sessionId++; // any timers still pending from a previous game are now stale and will no-op
+  sessionId++;
   players = [];
   const p1 = document.getElementById('p1').value.trim() || 'Player 1';
   const p2 = document.getElementById('p2').value.trim() || 'Player 2';
@@ -456,13 +467,11 @@ function startGame(){
 }
 
 function buildQueue(){
-  // switch thrower after every single bag (realistic pass-and-play), cycling through all players
   const bagsEach = mode==='1v1' ? 4 : 2;
   let playerCycle;
   if (mode==='1v1'){
     playerCycle = firstTeamThisRound===0 ? [0,1] : [1,0];
   } else {
-    // players array: [team0a, team1a, team0b, team1b]
     playerCycle = firstTeamThisRound===0 ? [0,1,2,3] : [1,0,3,2];
   }
   const q = [];
@@ -477,7 +486,8 @@ function startNextRound(){
   throwQueue = buildQueue();
   queuePos = 0;
   roundBagResults = [];
-  bagsOnBoard = []; // bags get cleared off the board between rounds
+  bagsOnBoard = [];
+  landingMarks = [];
   advanceTurn(true);
 }
 
@@ -487,12 +497,10 @@ function advanceTurn(isNewPlayerCheck){
     return;
   }
   const curPlayerIdx = throwQueue[queuePos];
-  // total bags this player still has left in the round (not just this instant)
   let bagsLeft = 0;
   for(let i=queuePos;i<throwQueue.length;i++) if (throwQueue[i]===curPlayerIdx) bagsLeft++;
   bagsLeftForPlayer = bagsLeft;
 
-  // thrower switches after every bag, so always show the pass-device screen
   showPassOverlay(curPlayerIdx, bagsLeft);
 }
 
@@ -515,6 +523,7 @@ function showPassOverlay(playerIdx, bagsLeft){
   }
   els.pass.classList.remove('hidden');
 }
+
 function dismissPass(){
   els.pass.classList.add('hidden');
   state='aiming';
@@ -534,23 +543,22 @@ function updateScoreHud(){
 }
 
 function finishRound(){
-  // cancellation scoring
   let raw = [0,0];
   roundBagResults.forEach(r=>{
     if (r.result==='hole') raw[r.team]+=3;
     else if (r.result==='board') raw[r.team]+=1;
   });
-  const net = raw[0]-raw[1];
-  let awarded=[0,0];
-  if (net>0){ scores[0]+=net; awarded=[net,0]; }
-  else if (net<0){ scores[1]+=-net; awarded=[0,-net]; }
+
+  const diff = raw[0] - raw[1];
+  if (diff > 0) scores[0] += diff;
+  else if (diff < 0) scores[1] += Math.abs(diff);
+
   updateScoreHud();
 
   const table = document.getElementById('roundTable');
   table.innerHTML = `
-    <tr><td>${document.getElementById('nameA').textContent}</td><td class="num" style="color:${TEAM_COLOR[0]}">${raw[0]} pts</td></tr>
-    <tr><td>${document.getElementById('nameB').textContent}</td><td class="num" style="color:${TEAM_COLOR[1]}">${raw[1]} pts</td></tr>
-    <tr><td>Round result</td><td class="num" style="color:var(--gold)">${net===0?'Push':(net>0?'+'+net+' Red':'+'+(-net)+' Blue')}</td></tr>
+    <tr><td>${document.getElementById('nameA').textContent}</td><td class="num" style="color:${TEAM_COLOR[0]}">+${raw[0]} pts</td></tr>
+    <tr><td>${document.getElementById('nameB').textContent}</td><td class="num" style="color:${TEAM_COLOR[1]}">+${raw[1]} pts</td></tr>
   `;
   document.getElementById('roundTitle').textContent = `ROUND ${round} COMPLETE`;
 
@@ -559,14 +567,14 @@ function finishRound(){
     return;
   }
   round++;
-  firstTeamThisRound = 1-firstTeamThisRound;
+  firstTeamThisRound = diff >= 0 ? 0 : 1;
   state='roundend';
   els.roundOv.classList.remove('hidden');
 }
 
 function showGameOver(){
   state='gameover';
-  const winner = scores[0]>scores[1] ? 0 : 1;
+  const winner = scores[0] > scores[1] ? 0 : 1;
   document.getElementById('winnerText').textContent = `TEAM ${TEAM_NAME[winner]} WINS!`;
   document.getElementById('winnerText').style.color = TEAM_COLOR[winner];
   const table = document.getElementById('finalTable');
@@ -577,7 +585,7 @@ function showGameOver(){
   els.gameOver.classList.remove('hidden');
 }
 
-/* ============================== INPUT (drag to aim) ============================== */
+/* ============================== INPUT ============================== */
 let dragStart = null, dragCur = null, dragging=false;
 let previewSim = null;
 
@@ -593,22 +601,24 @@ canvas.addEventListener('pointerdown', (e)=>{
   dragCur = {...dragStart};
   updatePowerBar(0);
 });
+
 window.addEventListener('pointermove', (e)=>{
   if (!dragging) return;
   dragCur = pointerPos(e);
   const dx = dragCur.x - dragStart.x;
-  const dy = dragCur.y - dragStart.y; // positive = dragged down
+  const dy = dragCur.y - dragStart.y;
   const t = throwFromDrag(dx, Math.max(0,dy));
   previewSim = simulateThrow(t.vx, t.vy, t.vz, 0, THROW_Y0, THROW_Z);
   updatePowerBar(t.power);
 });
+
 window.addEventListener('pointerup', (e)=>{
   if (!dragging) return;
   dragging = false;
   const dx = dragCur.x - dragStart.x;
   const dy = dragCur.y - dragStart.y;
   const dragMag = Math.hypot(dx, Math.max(0,dy));
-  if (state==='aiming' && dragMag > 18 && dy > 8){
+  if (state==='aiming' && dragMag > 15 && dy > 5){
     doThrow(dx, dy);
   } else {
     previewSim = null;
@@ -627,16 +637,24 @@ function doThrow(dx,dy){
   const sim = simulateThrow(t.vx, t.vy, t.vz, 0, THROW_Y0, THROW_Z);
   previewSim = null;
   updatePowerBar(0);
-  const mySession = sessionId; // this throw belongs to the current game — later callbacks check this is still true
+  const mySession = sessionId;
   anim = {
-    sim, startTime: performance.now(), duration: Math.min(1400, Math.max(650, sim.points[sim.points.length-1].t*550)),
+    sim, startTime: performance.now(), duration: Math.min(1600, Math.max(800, sim.points[sim.points.length-1].t*650)),
   };
   anim.onDone = ()=>{
-    if (mySession !== sessionId) return; // game was reset/abandoned while this throw was mid-flight — ignore it
+    if (mySession !== sessionId) return;
     const p = players[throwQueue[queuePos]];
     roundBagResults.push({playerIdx: throwQueue[queuePos], team: p.team, result: sim.result});
+    
+    landingMarks.push({
+      x: sim.landing.x,
+      y: sim.landing.y,
+      z: sim.landing.z,
+      result: sim.result,
+      team: p.team
+    });
+
     if (sim.result==='board'){
-      // bag stays put on the board for the rest of the round — a real obstacle for later throws
       bagsOnBoard.push({x: sim.landing.x, y: sim.landing.y, z: sim.landing.z, team: p.team});
     }
     showResultToast(sim.result, p.team, mySession);
@@ -653,7 +671,7 @@ function showResultToast(result, team, mySession){
   toast.style.color = color;
   toast.classList.add('show');
   setTimeout(()=>{
-    if (mySession !== sessionId) return; // stale callback from an abandoned game — do nothing
+    if (mySession !== sessionId) return;
     toast.classList.remove('show');
     queuePos++;
     document.getElementById('hint').style.opacity = 1;
@@ -662,6 +680,20 @@ function showResultToast(result, team, mySession){
 }
 
 /* ============================== RENDER ============================== */
+function roundRect(ctx, x, y, width, height, radius) {
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.lineTo(x + width - radius, y);
+  ctx.quadraticCurveTo(x + width, y, x + width, y + radius);
+  ctx.lineTo(x + width, y + height - radius);
+  ctx.quadraticCurveTo(x + width, y + height, x + width - radius, y + height);
+  ctx.lineTo(x + radius, y + height);
+  ctx.quadraticCurveTo(x, y + height, x, y + height - radius);
+  ctx.lineTo(x, y + radius);
+  ctx.quadraticCurveTo(x, y, x + radius, y);
+  ctx.closePath();
+}
+
 function skyGradient(){
   const g = ctx.createLinearGradient(0,0,0,H*0.62);
   g.addColorStop(0, '#1f3350');
@@ -669,7 +701,6 @@ function skyGradient(){
   g.addColorStop(1, '#f0995a');
   ctx.fillStyle = g;
   ctx.fillRect(0,0,W,H*0.62);
-  // sun glow
   const gx = W*0.72, gy = H*0.40;
   const gg = ctx.createRadialGradient(gx,gy,4,gx,gy,H*0.28);
   gg.addColorStop(0,'#ffe6ad99'); gg.addColorStop(1,'#ffe6ad00');
@@ -678,11 +709,10 @@ function skyGradient(){
 }
 
 function groundPoly(){
-  // large ground quad
   const corners = [
-    {x:-20,y:0,z:-6}, {x:20,y:0,z:-6}, {x:20,y:0,z:60}, {x:-20,y:0,z:60}
+    {x:-30,y:0,z:-6}, {x:30,y:0,z:-6}, {x:30,y:0,z:70}, {x:-30,y:0,z:70}
   ].map(project);
-  if (corners.some(c=>!c)) { // fallback: flat fill
+  if (corners.some(c=>!c)) {
     ctx.fillStyle = '#2c5832'; ctx.fillRect(0,H*0.30,W,H*0.70); return;
   }
   ctx.fillStyle = '#2c5832';
@@ -691,9 +721,8 @@ function groundPoly(){
   for(let i=1;i<4;i++) ctx.lineTo(corners[i].x, corners[i].y);
   ctx.closePath(); ctx.fill();
 
-  // lane path (worn sand strip down the middle)
   const lane = [
-    {x:-1.6,y:0.01,z:0}, {x:1.6,y:0.01,z:0}, {x:1.3,y:0.01,z:BOARD_FRONT_Z+1}, {x:-1.3,y:0.01,z:BOARD_FRONT_Z+1}
+    {x:-2.8,y:0.01,z:0}, {x:2.8,y:0.01,z:0}, {x:2.4,y:0.01,z:BOARD_FRONT_Z+2}, {x:-2.4,y:0.01,z:BOARD_FRONT_Z+2}
   ].map(project);
   if (!lane.some(c=>!c)){
     ctx.fillStyle = '#c9a86a99';
@@ -702,23 +731,6 @@ function groundPoly(){
     for(let i=1;i<4;i++) ctx.lineTo(lane[i].x, lane[i].y);
     ctx.closePath(); ctx.fill();
   }
-
-  // subtle mow stripes across the grass for depth cues
-  ctx.save();
-  ctx.globalAlpha = 0.06;
-  for(let z=-4; z<58; z+=4){
-    const a = project({x:-20,y:0.005,z});
-    const b = project({x:20,y:0.005,z});
-    if(!a||!b) continue;
-    ctx.fillStyle = (Math.round(z/4)%2===0) ? '#ffffff' : '#000000';
-    ctx.beginPath();
-    ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y);
-    const a2 = project({x:-20,y:0.005,z:z+4});
-    const b2 = project({x:20,y:0.005,z:z+4});
-    if(a2&&b2){ ctx.lineTo(b2.x,b2.y); ctx.lineTo(a2.x,a2.y); }
-    ctx.closePath(); ctx.fill();
-  }
-  ctx.restore();
 }
 
 function drawBoard(){
@@ -731,7 +743,6 @@ function drawBoard(){
   const proj = topCorners.map(project);
   if (proj.some(p=>!p)) return;
 
-  // front riser (the leg/skirt below the front edge)
   const frontBottom = [
     {x:-BOARD_HALF_W,y:0,z:BOARD_FRONT_Z}, {x:BOARD_HALF_W,y:0,z:BOARD_FRONT_Z}
   ].map(project);
@@ -744,9 +755,8 @@ function drawBoard(){
     ctx.lineTo(frontBottom[0].x, frontBottom[0].y);
     ctx.closePath(); ctx.fill();
   }
-  // side skirt (subtle, right side only for depth)
   const sideBottom = project({x:BOARD_HALF_W,y:0,z:BOARD_BACK_Z});
-  if (sideBottom){
+  if (sideBottom && frontBottom[1]){
     ctx.fillStyle = '#6b4a22';
     ctx.beginPath();
     ctx.moveTo(proj[1].x, proj[1].y);
@@ -756,7 +766,6 @@ function drawBoard(){
     ctx.closePath(); ctx.fill();
   }
 
-  // top surface
   const grad = ctx.createLinearGradient(proj[0].x,proj[0].y,proj[3].x,proj[3].y);
   grad.addColorStop(0,'#e2b374'); grad.addColorStop(1,'#c68f4f');
   ctx.fillStyle = grad;
@@ -764,14 +773,13 @@ function drawBoard(){
   ctx.moveTo(proj[0].x,proj[0].y);
   for(let i=1;i<4;i++) ctx.lineTo(proj[i].x, proj[i].y);
   ctx.closePath(); ctx.fill();
-  ctx.strokeStyle = '#00000022'; ctx.lineWidth=1; ctx.stroke();
+  ctx.strokeStyle = '#00000033'; ctx.lineWidth=1.5; ctx.stroke();
 
-  // faint wood grain lines
   ctx.save();
   ctx.clip();
   ctx.strokeStyle = '#00000014'; ctx.lineWidth=1;
-  for(let i=1;i<6;i++){
-    const t=i/6;
+  for(let i=1;i<8;i++){
+    const t=i/8;
     const a = {x: topCorners[0].x + (topCorners[1].x-topCorners[0].x)*t, y: topCorners[0].y, z: topCorners[0].z};
     const b = {x: topCorners[3].x + (topCorners[2].x-topCorners[3].x)*t, y: topCorners[3].y, z: topCorners[3].z};
     const pa=project(a), pb=project(b);
@@ -779,9 +787,8 @@ function drawBoard(){
   }
   ctx.restore();
 
-  // hole (ellipse approximated by sampling a circle of points on the board plane)
   const holePts = [];
-  for(let a=0;a<Math.PI*2+0.01;a+=Math.PI/12){
+  for(let a=0;a<Math.PI*2+0.01;a+=Math.PI/16){
     const hx = Math.cos(a)*HOLE_R;
     const hz = HOLE_Z + Math.sin(a)*HOLE_R;
     const hy = boardYAtZ(hz) + 0.005;
@@ -793,15 +800,15 @@ function drawBoard(){
     ctx.moveTo(holePts[0].x, holePts[0].y);
     for(let i=1;i<holePts.length;i++) ctx.lineTo(holePts[i].x, holePts[i].y);
     ctx.closePath(); ctx.fill();
-    ctx.strokeStyle='#00000055'; ctx.lineWidth=1.5; ctx.stroke();
+    ctx.strokeStyle='#00000055'; ctx.lineWidth=2; ctx.stroke();
   }
 }
 
 function drawBagAt(p, color, darkColor, scaleBoost){
   const proj = project(p);
   if (!proj) return;
-  const s = Math.max(3, proj.scale * 0.55 * (scaleBoost||1));
-  // shadow on ground
+  const s = Math.max(4, proj.scale * 0.45 * (scaleBoost||1));
+  
   const shadowProj = project({x:p.x, y:0, z:p.z});
   if (shadowProj){
     const heightFactor = Math.max(0.15, 1 - p.y/8);
@@ -810,117 +817,139 @@ function drawBagAt(p, color, darkColor, scaleBoost){
     ctx.ellipse(shadowProj.x, shadowProj.y, s*0.9, s*0.32, 0, 0, Math.PI*2);
     ctx.fill();
   }
-  // bag body
+  
   ctx.save();
   ctx.translate(proj.x, proj.y);
   ctx.rotate(-0.12);
   ctx.fillStyle = color;
   const w = s*1.5, h=s*1.05;
-  roundRect(ctx, -w/2,-h/2,w,h, s*0.28);
+  roundRect(ctx, -w/2, -h/2, w, h, s*0.28);
   ctx.fill();
-  ctx.strokeStyle = darkColor; ctx.lineWidth=Math.max(1,s*0.08); ctx.stroke();
-  // stitch line
-  ctx.strokeStyle = darkColor; ctx.lineWidth=Math.max(1,s*0.05);
-  ctx.beginPath(); ctx.moveTo(-w*0.3,0); ctx.lineTo(w*0.3,0); ctx.stroke();
+  ctx.strokeStyle = darkColor; ctx.lineWidth = 1.5; ctx.stroke();
   ctx.restore();
 }
-function roundRect(ctx,x,y,w,h,r){
-  ctx.beginPath();
-  ctx.moveTo(x+r,y);
-  ctx.arcTo(x+w,y,x+w,y+h,r);
-  ctx.arcTo(x+w,y+h,x,y+h,r);
-  ctx.arcTo(x,y+h,x,y,r);
-  ctx.arcTo(x,y,x+w,y,r);
-  ctx.closePath();
-}
 
-const PREVIEW_FRACTION = 0.62; // reveal more of the arc than before, but still cut off before landing
+/* Draws the bag in the player's hand before release */
+function drawBagInHand(){
+  if (state !== 'aiming') return;
+  const p = players[throwQueue[queuePos]];
+  if (!p) return;
 
-function drawTrajectoryPreview(sim){
-  if (!sim || sim.points.length<2) return;
-  const visibleCount = Math.max(2, Math.floor(sim.points.length * PREVIEW_FRACTION));
+  let handX = W / 2;
+  let handY = H - 110;
+
+  if (dragging && dragStart && dragCur) {
+    const dx = dragCur.x - dragStart.x;
+    const dy = dragCur.y - dragStart.y;
+    handX += dx * 0.35;
+    handY += Math.max(0, dy) * 0.45;
+  }
 
   ctx.save();
-  ctx.setLineDash([6,7]);
-  ctx.lineWidth = 3;
-  // neutral grey guide — direction & power only, no hint at hole/board/miss
-  ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+  ctx.translate(handX, handY);
+  ctx.rotate(-0.08);
+
+  // Bag Shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.3)';
   ctx.beginPath();
-  let started=false;
-  const step = Math.max(1, Math.floor(visibleCount/40));
-  for(let i=0;i<visibleCount;i+=step){
-    const pr = project(sim.points[i]);
-    if (!pr) continue;
-    if (!started){ ctx.moveTo(pr.x,pr.y); started=true; } else ctx.lineTo(pr.x,pr.y);
+  ctx.ellipse(0, 45, 45, 16, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Bag Body
+  ctx.fillStyle = TEAM_COLOR[p.team];
+  roundRect(ctx, -42, -32, 84, 64, 16);
+  ctx.fill();
+
+  ctx.strokeStyle = TEAM_COLOR_DARK[p.team];
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+function drawLandingMarks(){
+  landingMarks.forEach(m => {
+    const proj = project(m);
+    if (!proj) return;
+    ctx.save();
+    ctx.globalAlpha = 0.4;
+    ctx.fillStyle = m.result === 'miss' ? '#3a1f1d' : '#3d2810';
+    ctx.beginPath();
+    ctx.ellipse(proj.x, proj.y, proj.scale * 0.2, proj.scale * 0.1, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  });
+}
+
+function drawTrajectory(sim){
+  if (!sim || !sim.points || sim.points.length < 2) return;
+  ctx.save();
+  ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+  ctx.lineWidth = 2;
+  ctx.setLineDash([6, 6]);
+  ctx.beginPath();
+  let first = true;
+  for (let i = 0; i < sim.points.length; i += 3) {
+    const p = project(sim.points[i]);
+    if (p) {
+      if (first) { ctx.moveTo(p.x, p.y); first = false; }
+      else { ctx.lineTo(p.x, p.y); }
+    }
   }
   ctx.stroke();
-  ctx.restore();
-
-  // small fading dot at the end of the visible guide, no landing prediction
-  const tip = sim.points[visibleCount-1];
-  const tp = project(tip);
-  if (tp){
-    ctx.save();
-    ctx.fillStyle = 'rgba(255,255,255,0.5)';
-    ctx.beginPath(); ctx.arc(tp.x, tp.y, 3.5, 0, Math.PI*2); ctx.fill();
-    ctx.restore();
+  
+  const last = sim.points[sim.points.length - 1];
+  const lp = project(last);
+  if (lp) {
+    ctx.setLineDash([]);
+    ctx.strokeStyle = sim.result === 'hole' ? '#5fbf6a' : (sim.result === 'board' ? '#f2b134' : '#d64541');
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(lp.x, lp.y, lp.scale * 0.25, 0, Math.PI * 2);
+    ctx.stroke();
   }
-}
-
-function drawPlayerFigure(){
-  // simple stylized shoulder/arm silhouette in foreground bottom to sell "over the shoulder"
-  ctx.save();
-  ctx.fillStyle = 'rgba(15,20,28,0.92)';
-  ctx.beginPath();
-  ctx.ellipse(W*0.14, H*1.05, W*0.32, H*0.34, 0, 0, Math.PI*2);
-  ctx.fill();
   ctx.restore();
 }
 
-function render(now){
-  try{
-    ctx.clearRect(0,0,W,H);
-    skyGradient();
-    groundPoly();
-    drawBoard();
-    bagsOnBoard.forEach(b=> drawBagAt(b, TEAM_COLOR[b.team], TEAM_COLOR_DARK[b.team], 0.85));
+/* ============================== MAIN LOOP ============================== */
+function loop(now){
+  ctx.clearRect(0,0,W,H);
+  
+  skyGradient();
+  groundPoly();
+  drawBoard();
+  drawLandingMarks();
 
-    // bag position: static hand pose unless throwing
-    if (state==='throwing' && anim){
-      const t = Math.min(1, (now-anim.startTime)/anim.duration);
-      const sim = anim.sim;
-      const totalT = sim.points[sim.points.length-1].t;
-      const targetT = t*totalT;
-      let pt = sim.points[sim.points.length-1];
-      for(let i=0;i<sim.points.length;i++){
-        if (sim.points[i].t>=targetT){ pt = sim.points[i]; break; }
-      }
-      const p = players[throwQueue[queuePos]];
-      if (p){
-        drawBagAt(pt, TEAM_COLOR[p.team], TEAM_COLOR_DARK[p.team]);
-      }
-      if (t>=1 && !anim.done){
-        anim.done = true;
-        anim.onDone();
-      }
-    } else {
-      if (previewSim) drawTrajectoryPreview(previewSim);
-      if (state==='aiming' || state==='passing' || state==='roundend'){
-        const cur = players[throwQueue[queuePos]];
-        const team = cur ? cur.team : 0;
-        const bob = Math.sin(now/450)*0.05;
-        drawBagAt({x:0,y:THROW_Y0+bob,z:THROW_Z}, TEAM_COLOR[team], TEAM_COLOR_DARK[team], 1.15);
-      }
+  bagsOnBoard.forEach(b => {
+    drawBagAt(b, TEAM_COLOR[b.team], TEAM_COLOR_DARK[b.team], 1.0);
+  });
+
+  if (state === 'aiming') {
+    if (previewSim) drawTrajectory(previewSim);
+    drawBagInHand();
+  }
+
+  if (state === 'throwing' && anim) {
+    const elapsed = now - anim.startTime;
+    const progress = Math.min(1, elapsed / anim.duration);
+    const pts = anim.sim.points;
+    const idx = Math.min(pts.length - 1, Math.floor(progress * (pts.length - 1)));
+    const curPt = pts[idx];
+    
+    const curPlayer = players[throwQueue[queuePos]];
+    drawBagAt(curPt, TEAM_COLOR[curPlayer.team], TEAM_COLOR_DARK[curPlayer.team], 1.1);
+
+    if (progress >= 1) {
+      const cb = anim.onDone;
+      anim = null;
+      if (cb) cb();
     }
-
-    drawPlayerFigure();
-  } catch(err){
-    // a rendering hiccup should never permanently freeze the game — log it and keep the loop alive
-    console.error('render error:', err);
   }
-  requestAnimationFrame(render);
+
+  requestAnimationFrame(loop);
 }
-requestAnimationFrame(render);
+
+requestAnimationFrame(loop);
 
 })();
 </script>
