@@ -234,8 +234,8 @@ const BOARD_FRONT_Y = 0.33, BOARD_BACK_Y = 1.0;
 const HOLE_Z = 29.3, HOLE_R = 0.32;
 const THROW_Z = 0, THROW_Y0 = 3.4;
 const MAX_DRAG_X = 140, MAX_DRAG_Y = 175;
-const LATERAL_MAX = 7.5;
-const RANGE_MIN = 19, RANGE_MAX = 26; // tuned to actually reach the board consistently at mid-high power
+const LATERAL_MAX = 4.5;
+const RANGE_MIN = 18, RANGE_MAX = 30; // gives real short-miss / board / hole / overshoot zones across the power range
 const BAG_RADIUS = 0.22; // real bags aren't points — a throw that visually clips the board should count
 
 const TEAM_COLOR = ['#d64541', '#2f6fb0'];
@@ -377,6 +377,7 @@ let roundPoints = [0,0]; // accumulated this round (raw, pre-cancellation) — a
 let roundBagResults = []; // {playerIdx, team, result}
 let bagsLeftForPlayer = 0;
 let bagsOnBoard = []; // bags that landed on the board (not in the hole) — stay put for the rest of the round
+let sessionId = 0; // bumped on every new game / menu-reset so any leftover timers from an old game become no-ops
 let state = 'setup'; // setup, passing, aiming, throwing, resulttoast, roundend, gameover
 let anim = null;
 
@@ -412,12 +413,27 @@ document.getElementById('menuFromEndBtn').addEventListener('click', ()=>{
 });
 document.getElementById('menuBtn').addEventListener('click', ()=>{
   if(confirm('Return to main menu? Current game will be lost.')){
+    resetInputState();
+    sessionId++; // invalidate any pending timers from the abandoned game
+    els.pass.classList.add('hidden');
+    els.roundOv.classList.add('hidden');
+    els.gameOver.classList.add('hidden');
     els.setup.classList.remove('hidden');
     state='setup';
   }
 });
 
+function resetInputState(){
+  dragging = false;
+  dragStart = null; dragCur = null;
+  previewSim = null;
+  anim = null;
+  updatePowerBar(0);
+}
+
 function startGame(){
+  resetInputState();
+  sessionId++; // any timers still pending from a previous game are now stale and will no-op
   players = [];
   const p1 = document.getElementById('p1').value.trim() || 'Player 1';
   const p2 = document.getElementById('p2').value.trim() || 'Player 2';
@@ -611,21 +627,23 @@ function doThrow(dx,dy){
   const sim = simulateThrow(t.vx, t.vy, t.vz, 0, THROW_Y0, THROW_Z);
   previewSim = null;
   updatePowerBar(0);
+  const mySession = sessionId; // this throw belongs to the current game — later callbacks check this is still true
   anim = {
     sim, startTime: performance.now(), duration: Math.min(1400, Math.max(650, sim.points[sim.points.length-1].t*550)),
   };
   anim.onDone = ()=>{
+    if (mySession !== sessionId) return; // game was reset/abandoned while this throw was mid-flight — ignore it
     const p = players[throwQueue[queuePos]];
     roundBagResults.push({playerIdx: throwQueue[queuePos], team: p.team, result: sim.result});
     if (sim.result==='board'){
       // bag stays put on the board for the rest of the round — a real obstacle for later throws
       bagsOnBoard.push({x: sim.landing.x, y: sim.landing.y, z: sim.landing.z, team: p.team});
     }
-    showResultToast(sim.result, p.team);
+    showResultToast(sim.result, p.team, mySession);
   };
 }
 
-function showResultToast(result, team){
+function showResultToast(result, team, mySession){
   const toast = document.getElementById('resultToast');
   let text, sub, color;
   if (result==='hole'){ text='SWISH!'; sub='+3'; color=TEAM_COLOR[team]; }
@@ -635,10 +653,11 @@ function showResultToast(result, team){
   toast.style.color = color;
   toast.classList.add('show');
   setTimeout(()=>{
+    if (mySession !== sessionId) return; // stale callback from an abandoned game — do nothing
     toast.classList.remove('show');
     queuePos++;
     document.getElementById('hint').style.opacity = 1;
-    setTimeout(()=>advanceTurn(false), 120);
+    setTimeout(()=>{ if (mySession === sessionId) advanceTurn(false); }, 120);
   }, 850);
 }
 
@@ -859,38 +878,46 @@ function drawPlayerFigure(){
 }
 
 function render(now){
-  ctx.clearRect(0,0,W,H);
-  skyGradient();
-  groundPoly();
-  drawBoard();
-  bagsOnBoard.forEach(b=> drawBagAt(b, TEAM_COLOR[b.team], TEAM_COLOR_DARK[b.team], 0.85));
+  try{
+    ctx.clearRect(0,0,W,H);
+    skyGradient();
+    groundPoly();
+    drawBoard();
+    bagsOnBoard.forEach(b=> drawBagAt(b, TEAM_COLOR[b.team], TEAM_COLOR_DARK[b.team], 0.85));
 
-  // bag position: static hand pose unless throwing
-  if (state==='throwing' && anim){
-    const t = Math.min(1, (now-anim.startTime)/anim.duration);
-    const sim = anim.sim;
-    const totalT = sim.points[sim.points.length-1].t;
-    const targetT = t*totalT;
-    let pt = sim.points[sim.points.length-1];
-    for(let i=0;i<sim.points.length;i++){
-      if (sim.points[i].t>=targetT){ pt = sim.points[i]; break; }
+    // bag position: static hand pose unless throwing
+    if (state==='throwing' && anim){
+      const t = Math.min(1, (now-anim.startTime)/anim.duration);
+      const sim = anim.sim;
+      const totalT = sim.points[sim.points.length-1].t;
+      const targetT = t*totalT;
+      let pt = sim.points[sim.points.length-1];
+      for(let i=0;i<sim.points.length;i++){
+        if (sim.points[i].t>=targetT){ pt = sim.points[i]; break; }
+      }
+      const p = players[throwQueue[queuePos]];
+      if (p){
+        drawBagAt(pt, TEAM_COLOR[p.team], TEAM_COLOR_DARK[p.team]);
+      }
+      if (t>=1 && !anim.done){
+        anim.done = true;
+        anim.onDone();
+      }
+    } else {
+      if (previewSim) drawTrajectoryPreview(previewSim);
+      if (state==='aiming' || state==='passing' || state==='roundend'){
+        const cur = players[throwQueue[queuePos]];
+        const team = cur ? cur.team : 0;
+        const bob = Math.sin(now/450)*0.05;
+        drawBagAt({x:0,y:THROW_Y0+bob,z:THROW_Z}, TEAM_COLOR[team], TEAM_COLOR_DARK[team], 1.15);
+      }
     }
-    const team = players[throwQueue[queuePos]].team;
-    drawBagAt(pt, TEAM_COLOR[team], TEAM_COLOR_DARK[team]);
-    if (t>=1 && !anim.done){
-      anim.done = true;
-      anim.onDone();
-    }
-  } else {
-    if (previewSim) drawTrajectoryPreview(previewSim);
-    if (state==='aiming' || state==='passing' || state==='roundend'){
-      const team = throwQueue[queuePos]!==undefined ? players[throwQueue[queuePos]].team : 0;
-      const bob = Math.sin(now/450)*0.05;
-      drawBagAt({x:0,y:THROW_Y0+bob,z:THROW_Z}, TEAM_COLOR[team], TEAM_COLOR_DARK[team], 1.15);
-    }
+
+    drawPlayerFigure();
+  } catch(err){
+    // a rendering hiccup should never permanently freeze the game — log it and keep the loop alive
+    console.error('render error:', err);
   }
-
-  drawPlayerFigure();
   requestAnimationFrame(render);
 }
 requestAnimationFrame(render);
