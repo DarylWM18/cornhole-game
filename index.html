@@ -175,31 +175,12 @@
 <div class="overlay" id="setupOverlay">
   <div class="logo">BAG IT<span>a cornhole game</span></div>
   <div class="card">
-    <h2>GAME MODE</h2>
-    <div class="choice-row">
-      <div class="choice active" data-mode="1v1">1 v 1</div>
-      <div class="choice" data-mode="2v2">2 v 2</div>
+    <h2>YOUR NAME</h2>
+    <div class="name-grid" style="grid-template-columns:1fr;">
+      <div class="name-field team-a"><label>Player</label><input maxlength="10" id="p1" placeholder="Player 1" value="Player 1"></div>
     </div>
-
-    <h2 style="margin-top:6px;">PLAYERS</h2>
-    <div class="name-grid" id="nameGrid">
-      <div class="name-field team-a"><label>Red 1</label><input maxlength="10" id="p1" placeholder="Player 1" value="Player 1"></div>
-      <div class="name-field team-b"><label>Blue 1</label><input maxlength="10" id="p2" placeholder="Player 2" value="Player 2"></div>
-      <div class="name-field team-a hidden" id="p3wrap"><label>Red 2</label><input maxlength="10" id="p3" placeholder="Player 3" value="Player 3"></div>
-      <div class="name-field team-b hidden" id="p4wrap"><label>Blue 2</label><input maxlength="10" id="p4" placeholder="Player 4" value="Player 4"></div>
-    </div>
-
-    <button class="btn-primary" id="startBtn">TOSS FIRST BAG</button>
+    <button class="btn-primary" id="startBtn">PLAY VS CPU</button>
   </div>
-</div>
-
-<!-- PASS DEVICE -->
-<div class="overlay hidden" id="passOverlay">
-  <div class="turn-badge" id="passBadge"></div>
-  <div class="turn-name" id="passName"></div>
-  <div class="turn-sub" id="passSub"></div>
-  <div class="bag-dots" id="passDots"></div>
-  <button class="btn-primary" id="passBtn" style="max-width:280px;">I'M READY</button>
 </div>
 
 <!-- ROUND SUMMARY -->
@@ -229,7 +210,7 @@
 /* ============================== CONSTANTS ============================== */
 const G = 32;               // Gravity (ft/s^2)
 
-// BOARD GEOMETRY (Pushed far back to 42-50 ft)
+// BOARD GEOMETRY (moved back to the farther distance)
 const BOARD_FRONT_Z = 42.0; 
 const BOARD_BACK_Z  = 50.0; 
 const BOARD_HALF_W  = 3.0;  
@@ -237,11 +218,12 @@ const BOARD_FRONT_Y = 0.5;
 const BOARD_BACK_Y  = 1.8; 
 const HOLE_Z        = 47.5; 
 const HOLE_R        = 0.9; 
+const BAG_HALF      = 0.35; // bag's rough footprint size, used to judge edge overhang/instability
 
 const THROW_Z = 0, THROW_Y0 = 3.5;
 const MAX_DRAG_X = 160, MAX_DRAG_Y = 150;
 const LATERAL_MAX = 10.0;
-const RANGE_MIN = 34, RANGE_MAX = 58; // Calibrated for high-power accuracy
+const RANGE_MIN = 34, RANGE_MAX = 58; // retuned for the farther board
 
 const TEAM_COLOR = ['#d64541', '#2f6fb0'];
 const TEAM_COLOR_DARK = ['#8f2c29', '#1c4a78'];
@@ -324,31 +306,53 @@ function simulateThrow(vx, vy, vz, x0, y0, z0){
         // BAG LANDED ON BOARD -> APPLY SLIDE PHYSICS
         let slideVz = vz * 0.35; // Forward momentum transferred to slide
         let slideVx = vx * 0.25;
+
+        // EDGE INSTABILITY: a bag that lands with much of its footprint hanging off
+        // the front or side edge is precarious — it tips/slides off that edge instead
+        // of just sitting there, the way a real bag would. A solid catch well inside
+        // the board stays put; a bag that barely clips the lip or the side is at risk.
+        const frontMargin = cz - BOARD_FRONT_Z;      // distance onto the board from the front edge
+        const sideMargin = BOARD_HALF_W - Math.abs(cx); // distance from the nearest side edge
+        if (frontMargin < BAG_HALF){
+          const overhang = (BAG_HALF - frontMargin) / BAG_HALF; // 0..1, how much is hanging off
+          slideVz -= overhang * (Math.abs(vz) * 0.3 + 2.5);
+        }
+        if (sideMargin < BAG_HALF){
+          const overhang = (BAG_HALF - sideMargin) / BAG_HALF;
+          const dir = cx >= 0 ? 1 : -1;
+          slideVx += dir * overhang * (Math.abs(vx) * 0.3 + 2.0);
+        }
+
         let sx = cx, sz = cz;
         let slidIntoHole = false;
+        let slidOff = false;
 
-        for (let s = 0; s < 120; s++) {
+        for (let s = 0; s < 150; s++) {
           sz += slideVz * 0.016;
           sx += slideVx * 0.016;
-          slideVz *= 0.88; // Friction deceleration
-          slideVx *= 0.88;
+          slideVz *= 0.86; // Friction deceleration
+          slideVx *= 0.86;
 
           // Check hole collision while sliding
           if (Math.hypot(sx, sz - HOLE_Z) <= HOLE_R) {
             slidIntoHole = true;
             break;
           }
-          if (sz > BOARD_BACK_Z || Math.abs(sx) > BOARD_HALF_W) break; // Slid off back/sides
+          // Slid off the front, back, or either side
+          if (sz < BOARD_FRONT_Z || sz > BOARD_BACK_Z || Math.abs(sx) > BOARD_HALF_W) {
+            slidOff = true;
+            break;
+          }
         }
 
-        if (slidIntoHole || Math.hypot(cx, cz - HOLE_Z) <= HOLE_R) {
+        if (slidIntoHole) {
           result = 'hole';
           landing = {x:0, y:boardYAtZ(HOLE_Z)-0.15, z:HOLE_Z};
-        } else if (sz <= BOARD_BACK_Z && Math.abs(sx) <= BOARD_HALF_W) {
+        } else if (!slidOff) {
           result = 'board';
           landing = {x:sx, y:boardYAtZ(sz), z:sz};
         } else {
-          result = 'miss'; // Slid off board
+          result = 'miss'; // Slid off the board entirely
           landing = {x:sx, y:0, z:sz};
         }
       } else {
@@ -378,15 +382,13 @@ function throwFromDrag(dragX, dragY){
 }
 
 /* ============================== GAME STATE ============================== */
-let mode = '1v1';
-let players = [];
+let players = []; // [0]=human (RED), [1]=CPU (BLUE)
 let scores = [0,0];
 let throwQueue = [];
 let queuePos = 0;
 let round = 1;
 let firstTeamThisRound = 0;
 let roundBagResults = [];
-let bagsLeftForPlayer = 0;
 let bagsOnBoard = [];
 let landingMarks = [];
 let sessionId = 0;
@@ -395,23 +397,11 @@ let anim = null;
 
 const els = {
   setup: document.getElementById('setupOverlay'),
-  pass: document.getElementById('passOverlay'),
   roundOv: document.getElementById('roundOverlay'),
   gameOver: document.getElementById('gameOverOverlay'),
 };
 
-document.querySelectorAll('.choice').forEach(el=>{
-  el.addEventListener('click', ()=>{
-    document.querySelectorAll('.choice').forEach(c=>c.classList.remove('active'));
-    el.classList.add('active');
-    mode = el.dataset.mode;
-    document.getElementById('p3wrap').classList.toggle('hidden', mode!=='2v2');
-    document.getElementById('p4wrap').classList.toggle('hidden', mode!=='2v2');
-  });
-});
-
 document.getElementById('startBtn').addEventListener('click', startGame);
-document.getElementById('passBtn').addEventListener('click', dismissPass);
 document.getElementById('roundBtn').addEventListener('click', startNextRound);
 document.getElementById('playAgainBtn').addEventListener('click', ()=>{
   els.gameOver.classList.add('hidden');
@@ -426,7 +416,6 @@ document.getElementById('menuBtn').addEventListener('click', ()=>{
   if(confirm('Return to main menu? Current game will be lost.')){
     resetInputState();
     sessionId++;
-    els.pass.classList.add('hidden');
     els.roundOv.classList.add('hidden');
     els.gameOver.classList.add('hidden');
     els.setup.classList.remove('hidden');
@@ -445,19 +434,10 @@ function resetInputState(){
 function startGame(){
   resetInputState();
   sessionId++;
-  players = [];
   const p1 = document.getElementById('p1').value.trim() || 'Player 1';
-  const p2 = document.getElementById('p2').value.trim() || 'Player 2';
-  players.push({name:p1, team:0});
-  players.push({name:p2, team:1});
-  if (mode==='2v2'){
-    const p3 = document.getElementById('p3').value.trim() || 'Player 3';
-    const p4 = document.getElementById('p4').value.trim() || 'Player 4';
-    players.push({name:p3, team:0});
-    players.push({name:p4, team:1});
-  }
-  document.getElementById('nameA').textContent = mode==='1v1' ? p1.toUpperCase() : (p1+' & '+(players[2]?players[2].name:'')).toUpperCase();
-  document.getElementById('nameB').textContent = mode==='1v1' ? p2.toUpperCase() : (p2+' & '+(players[3]?players[3].name:'')).toUpperCase();
+  players = [{name:p1, team:0}, {name:'CPU', team:1}];
+  document.getElementById('nameA').textContent = p1.toUpperCase();
+  document.getElementById('nameB').textContent = 'CPU';
   scores = [0,0];
   round = 1;
   firstTeamThisRound = 0;
@@ -467,17 +447,10 @@ function startGame(){
 }
 
 function buildQueue(){
-  const bagsEach = mode==='1v1' ? 4 : 2;
-  let playerCycle;
-  if (mode==='1v1'){
-    playerCycle = firstTeamThisRound===0 ? [0,1] : [1,0];
-  } else {
-    playerCycle = firstTeamThisRound===0 ? [0,1,2,3] : [1,0,3,2];
-  }
+  // 4 bags each, alternating throws — real head-to-head cornhole order
+  const order = firstTeamThisRound===0 ? [0,1] : [1,0];
   const q = [];
-  for(let i=0;i<bagsEach;i++){
-    playerCycle.forEach(pIdx=>q.push(pIdx));
-  }
+  for(let i=0;i<4;i++) order.forEach(pIdx=>q.push(pIdx));
   return q;
 }
 
@@ -488,53 +461,46 @@ function startNextRound(){
   roundBagResults = [];
   bagsOnBoard = [];
   landingMarks = [];
-  advanceTurn(true);
+  advanceTurn();
 }
 
-function advanceTurn(isNewPlayerCheck){
+function advanceTurn(){
   if (queuePos >= throwQueue.length){
     finishRound();
     return;
   }
   const curPlayerIdx = throwQueue[queuePos];
-  let bagsLeft = 0;
-  for(let i=queuePos;i<throwQueue.length;i++) if (throwQueue[i]===curPlayerIdx) bagsLeft++;
-  bagsLeftForPlayer = bagsLeft;
-
-  showPassOverlay(curPlayerIdx, bagsLeft);
-}
-
-function showPassOverlay(playerIdx, bagsLeft){
-  state='passing';
-  const p = players[playerIdx];
-  const badge = document.getElementById('passBadge');
-  badge.style.background = TEAM_COLOR_DARK[p.team];
-  badge.textContent = p.name.trim().charAt(0).toUpperCase();
-  document.getElementById('passName').textContent = p.name;
-  document.getElementById('passName').style.color = TEAM_COLOR[p.team];
-  document.getElementById('passSub').textContent = `Team ${TEAM_NAME[p.team]} — Round ${round}`;
-  const dots = document.getElementById('passDots');
-  dots.innerHTML='';
-  for(let i=0;i<bagsLeft;i++){
-    const d = document.createElement('div');
-    d.className='bag-dot';
-    d.style.background = TEAM_COLOR[p.team];
-    dots.appendChild(d);
-  }
-  els.pass.classList.remove('hidden');
-}
-
-function dismissPass(){
-  els.pass.classList.add('hidden');
-  state='aiming';
   updateTurnBanner();
+  if (curPlayerIdx === 1){
+    // CPU's turn — no device to pass, just throw automatically after a short beat
+    state = 'cpu_thinking';
+    const mySession = sessionId;
+    setTimeout(()=>{
+      if (mySession !== sessionId) return;
+      cpuThrow(mySession);
+    }, 700);
+  } else {
+    state = 'aiming';
+  }
 }
 
 function updateTurnBanner(){
   const p = players[throwQueue[queuePos]];
   const banner = document.getElementById('turnBanner');
-  banner.textContent = `${p.name}'s throw — ${bagsLeftForPlayer} bag${bagsLeftForPlayer>1?'s':''} left`;
+  if (!p) { banner.textContent = ''; return; }
+  banner.textContent = p.team===1 ? "CPU's throw" : "Your throw";
   banner.style.color = TEAM_COLOR[p.team];
+}
+
+// CPU aims near the hole with some human-like imprecision, roughly centered in the
+// power range that tends to land on/near the board (see throwFromDrag / RANGE_MIN-MAX)
+function cpuThrow(mySession){
+  if (mySession !== sessionId) return;
+  const targetPower = 0.33 + (Math.random()-0.5)*0.16;   // aim near the hole zone, with some spread
+  const targetLateralFrac = (Math.random()-0.5)*0.5;      // some sideways imprecision
+  const dy = Math.max(5, targetPower * MAX_DRAG_Y);
+  const dx = targetLateralFrac * MAX_DRAG_X;
+  doThrow(dx, dy);
 }
 
 function updateScoreHud(){
@@ -575,7 +541,7 @@ function finishRound(){
 function showGameOver(){
   state='gameover';
   const winner = scores[0] > scores[1] ? 0 : 1;
-  document.getElementById('winnerText').textContent = `TEAM ${TEAM_NAME[winner]} WINS!`;
+  document.getElementById('winnerText').textContent = winner===0 ? 'YOU WIN!' : 'CPU WINS!';
   document.getElementById('winnerText').style.color = TEAM_COLOR[winner];
   const table = document.getElementById('finalTable');
   table.innerHTML = `
@@ -807,7 +773,7 @@ function drawBoard(){
 function drawBagAt(p, color, darkColor, scaleBoost){
   const proj = project(p);
   if (!proj) return;
-  const s = Math.max(4, proj.scale * 0.45 * (scaleBoost||1));
+  const s = Math.max(4, proj.scale * 0.68 * (scaleBoost||1));
   
   const shadowProj = project({x:p.x, y:0, z:p.z});
   if (shadowProj){
@@ -852,12 +818,12 @@ function drawBagInHand(){
   // Bag Shadow
   ctx.fillStyle = 'rgba(0,0,0,0.3)';
   ctx.beginPath();
-  ctx.ellipse(0, 45, 45, 16, 0, 0, Math.PI * 2);
+  ctx.ellipse(0, 55, 55, 20, 0, 0, Math.PI * 2);
   ctx.fill();
 
   // Bag Body
   ctx.fillStyle = TEAM_COLOR[p.team];
-  roundRect(ctx, -42, -32, 84, 64, 16);
+  roundRect(ctx, -52, -40, 104, 80, 20);
   ctx.fill();
 
   ctx.strokeStyle = TEAM_COLOR_DARK[p.team];
@@ -881,15 +847,18 @@ function drawLandingMarks(){
   });
 }
 
+const PREVIEW_FRACTION = 0.45; // only show the early part of the arc — no free read on where it lands
+
 function drawTrajectory(sim){
   if (!sim || !sim.points || sim.points.length < 2) return;
+  const visibleCount = Math.max(2, Math.floor(sim.points.length * PREVIEW_FRACTION));
   ctx.save();
-  ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+  ctx.strokeStyle = 'rgba(255,255,255,0.5)';
   ctx.lineWidth = 2;
   ctx.setLineDash([6, 6]);
   ctx.beginPath();
   let first = true;
-  for (let i = 0; i < sim.points.length; i += 3) {
+  for (let i = 0; i < visibleCount; i += 3) {
     const p = project(sim.points[i]);
     if (p) {
       if (first) { ctx.moveTo(p.x, p.y); first = false; }
@@ -897,17 +866,6 @@ function drawTrajectory(sim){
     }
   }
   ctx.stroke();
-  
-  const last = sim.points[sim.points.length - 1];
-  const lp = project(last);
-  if (lp) {
-    ctx.setLineDash([]);
-    ctx.strokeStyle = sim.result === 'hole' ? '#5fbf6a' : (sim.result === 'board' ? '#f2b134' : '#d64541');
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(lp.x, lp.y, lp.scale * 0.25, 0, Math.PI * 2);
-    ctx.stroke();
-  }
   ctx.restore();
 }
 
